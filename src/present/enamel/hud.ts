@@ -6,7 +6,8 @@ import type { EnamelTable } from './scene';
 import { goalSeat, toolNames, type Goal } from './rack';
 import { boosterPackSize, boosterPrice } from '../../core/boosters';
 import { project, unproject, slotX, slotY, LENGTH, WELL, type EnamelLayout } from './layout';
-import { drawMenu, drawLobby, type DrawerTab } from '../menu';
+import { drawMenu, drawLobby, MenuMotion, type DrawerTab } from '../menu';
+import { button, cabinet, crest, stud } from './trim';
 
 type Rect = LayoutMetrics['slotRects'][number];
 
@@ -46,6 +47,109 @@ function pocketPath(c: Context, L: EnamelLayout, slot: number, height?: number) 
   c.closePath();
 }
 
+// Sculpt each pictogram in the same 40-unit die. The short dark extrusion
+// and the moving light across the dial stay inside the button's brass rim.
+function medallion(c: Context, x: number, y: number, d: number, id: string, muted: boolean) {
+  stud(c, x, y, d * 0.51, 'jade');
+  c.save();
+  c.translate(x, y);
+  c.scale(d / 40, d / 40);
+  c.lineJoin = c.lineCap = 'round';
+  const metal = c.createLinearGradient(0, -11, 0, 11);
+  metal.addColorStop(0, '#ffffff');
+  metal.addColorStop(0.53, '#ffefbd');
+  metal.addColorStop(1, '#ffb44e');
+  const relief = () => {
+    c.save();
+    c.translate(0, 1.5);
+    c.fillStyle = c.strokeStyle = '#381708';
+    c.lineWidth = 1.6;
+    c.stroke();
+    c.fill();
+    c.restore();
+    c.strokeStyle = '#f6aa40';
+    c.lineWidth = 0.68;
+    c.stroke();
+    c.fillStyle = metal;
+    c.fill();
+  };
+  c.beginPath();
+  if (id === 'open_drawer') {
+    for (let i = 0; i < 8; i++) {
+      c.lineTo(-4, -8);
+      c.lineTo(-2.9, -8.8);
+      c.lineTo(-2.3, -11.9);
+      c.lineTo(2.3, -11.9);
+      c.lineTo(2.9, -8.8);
+      c.lineTo(4, -8);
+      c.rotate(Math.PI / 4);
+    }
+    c.closePath();
+    relief();
+    c.beginPath();
+    c.arc(0, 0, 4.6, 0, 2 * Math.PI);
+    c.fillStyle = '#073a32';
+    c.fill();
+    c.lineWidth = 1;
+    c.strokeStyle = '#b3621a';
+    c.stroke();
+  } else if (id === 'btn_hint') {
+    metal.addColorStop(0.35, '#ffdf33');
+    metal.addColorStop(0.68, '#ff9100');
+    c.moveTo(-3.6, 4.8);
+    c.bezierCurveTo(-3.6, 2, -7.9, 1.4, -7.9, -4);
+    c.arc(0, -4, 7.9, Math.PI, 2 * Math.PI);
+    c.bezierCurveTo(7.9, 1.4, 3.6, 2, 3.6, 4.8);
+    c.closePath();
+    relief();
+    c.lineWidth = 2.2;
+    c.strokeStyle = '#fff9d6';
+    c.beginPath();
+    c.arc(0, -4, 4.8, 3.42, 4.62);
+    c.stroke();
+    c.beginPath();
+    for (const side of [-1, 1]) {
+      c.moveTo(side * 10.6, -5.8);
+      c.lineTo(side * 12.1, -6.4);
+      c.moveTo(side * 9.3, 1.6);
+      c.lineTo(side * 10.9, 2.8);
+    }
+    c.moveTo(-3, 7.3);
+    c.lineTo(3, 7.3);
+    c.moveTo(-1.6, 10.6);
+    c.lineTo(1.6, 10.6);
+    c.stroke();
+  } else {
+    c.moveTo(-11, -4.6);
+    c.lineTo(-6, -4.6);
+    c.lineTo(0.6, -10);
+    c.lineTo(0.6, 10);
+    c.lineTo(-6, 4.6);
+    c.lineTo(-11, 4.6);
+    c.closePath();
+    relief();
+    c.beginPath();
+    if (muted) {
+      c.moveTo(5, -3.4);
+      c.lineTo(11.5, 3.4);
+      c.moveTo(11.5, -3.4);
+      c.lineTo(5, 3.4);
+    } else {
+      for (const r of [6, 11]) {
+        c.moveTo(r * Math.cos(0.81), -r * Math.sin(0.81));
+        c.arc(0, 0, r, -0.81, 0.81);
+      }
+    }
+    c.lineWidth = 3.7;
+    c.strokeStyle = '#381708';
+    c.stroke();
+    c.lineWidth = 2.6;
+    c.strokeStyle = muted ? '#ff7d5f' : metal;
+    c.stroke();
+  }
+  c.restore();
+}
+
 export class EnamelHud {
   constructor(
     readonly c: Context,
@@ -71,33 +175,8 @@ export class EnamelHud {
     c.fillText(t, x, y + 0.027 * size, width);
   }
 
-  key(x: number, y: number, w: number, h: number, r: number, dark = false) {
-    const c = this.c;
-    c.save();
-    c.shadowColor = '#00191399';
-    c.shadowBlur = 9;
-    c.shadowOffsetY = 6;
-    const edge = Math.min(3, h * 0.06);
-    rect(c, x, y + edge, w, h, r);
-    c.fillStyle = dark ? '#092524' : '#936032';
-    c.fill();
-    c.shadowColor = 'transparent';
-    rect(c, x, y, w, h, r);
-    const g = c.createLinearGradient(x, y, x, y + h);
-    g.addColorStop(0, dark ? '#47857a' : '#fffdf1');
-    g.addColorStop(0.28, dark ? '#1d5751' : '#fff3d6');
-    g.addColorStop(0.94, dark ? '#0c3836' : '#f9dfb2');
-    g.addColorStop(1, dark ? '#0b2926' : '#dea569');
-    c.fillStyle = g;
-    c.fill();
-    c.strokeStyle = dark ? '#9ac5ab' : '#ffedc4';
-    c.lineWidth = 1.3;
-    c.stroke();
-    rect(c, x + 1.7, y + 1.8, w - 3.4, h - 4, r - 2);
-    c.strokeStyle = dark ? '#194a40' : '#ffe7bbb0';
-    c.lineWidth = 1;
-    c.stroke();
-    c.restore();
+  key(x: number, y: number, w: number, h: number, _r: number, dark = false) {
+    button(this.c, x, y, w, h, dark ? 'jade' : 'ivory');
   }
 
   sparkle(x: number, y: number, r: number) {
@@ -124,105 +203,51 @@ export class EnamelHud {
       s = Math.min(W * 0.091, (L.trayY - topY) * 0.354),
       pad = W * 0.024;
     const y = topY + s / 2;
-    const action = (x: number, image: Casino2DSpriteKey, id: string) => {
-      this.key(x - s * 0.49, y - s * 0.49, s * 0.98, s * 0.98, s * 0.267);
-      const c = this.c;
-      c.save();
-      c.translate(x, y);
-      c.scale(s / 40, s / 40);
-      c.fillStyle = ink;
-      c.lineWidth = 2.2;
-      c.lineCap = 'round';
-      c.strokeStyle = ink;
-      if (image === 'btn_gear') {
-        for (let j = 0; j < 8; j++) {
-          c.rotate(Math.PI / 4);
-          rect(c, -2.32, -12.5, 4.64, 6, 1.2);
-          c.fill();
-        }
-        c.beginPath();
-        c.arc(0, 0, 10, 0, Math.PI * 2);
-        c.fill();
-        c.beginPath();
-        c.arc(0, 0, 4.15, 0, Math.PI * 2);
-        c.fillStyle = ivory;
-        c.fill();
-      } else if (image === 'btn_hint') {
-        const glow = c.createLinearGradient(0, -11, 0, 5);
-        glow.addColorStop(0, '#ffdf46');
-        glow.addColorStop(1, '#f5940b');
-        c.fillStyle = glow;
-        c.beginPath();
-        c.arc(0, -3.6, 8.5, 0, Math.PI * 2);
-        c.fill();
-        c.lineWidth = 1.2;
-        c.strokeStyle = '#cb7112';
-        c.stroke();
-        c.fillStyle = ink;
-        rect(c, -4.45, 4, 8.9, 6, 1.9);
-        c.fill();
-        rect(c, -2.45, 8.5, 4.9, 3.4, 1.2);
-        c.fill();
-        c.strokeStyle = '#fffde2';
-        c.lineWidth = 2.5;
-        c.beginPath();
-        c.arc(0, -3, 5, 3.55, 4.78);
-        c.stroke();
-      } else {
-        c.beginPath();
-        c.moveTo(-11, -4.1);
-        c.lineTo(-6, -4.1);
-        c.lineTo(1, -10);
-        c.lineTo(1, 10);
-        c.lineTo(-6, 4.1);
-        c.lineTo(-11, 4.1);
-        c.closePath();
-        c.fill();
-        c.stroke();
-        if (st.muted) {
-          c.beginPath();
-          c.moveTo(6, -3);
-          c.lineTo(12, 3);
-          c.moveTo(12, -3);
-          c.lineTo(6, 3);
-          c.stroke();
-        } else
-          for (const r of [6.4, 11]) {
-            c.beginPath();
-            c.arc(0, 0, r, -0.85, 0.85);
-            c.stroke();
-          }
-      }
-      c.restore();
+    const c = this.c;
+    const action = (x: number, id: string) => {
+      medallion(c, x, y, s, id, st.muted);
       if (interactive) {
         const w = Math.min(s * 1.2, Math.max(42, s * 1.12));
         const h = Math.max(w, 40);
         this.hit(id, x - w / 2, Math.max(topY - 6, y - h / 2), w, h);
       }
     };
-    action(pad + s * 0.5, 'btn_gear', 'open_drawer');
-    const x = pad + s * 1.17;
-    this.key(x, y - s * 0.346, s * 1.94, s * 0.69, s * 0.32, true);
-    const d = s * (0.58 + Math.sin(pop * Math.PI) * 0.104);
-    this.icon('icon_star_coin', x + s * 0.35, y, d, d);
-    this.text(String(Math.round(gold)), x + s * 1.246, y, s * 0.41, ivory, s * 1.12);
+    action(pad + s * 0.5, 'open_drawer');
+    // The star coin doubles as the end cap. Keep it on the reward flight's target.
+    const star = pad + s * 1.52;
+    const amount = String(Math.round(gold));
+    const w = s * (1.75 + Math.min(0.28, Math.max(0, amount.length - 4) * 0.14));
+    c.save();
+    c.translate(star, y);
+    const rim = c.createLinearGradient(0, -s * 0.35, 0, s * 0.41);
+    rim.addColorStop(0, '#fff7bb');
+    rim.addColorStop(0.18, '#e8a54c');
+    rim.addColorStop(0.62, '#985018');
+    rim.addColorStop(0.92, '#ffe29b');
+    rim.addColorStop(1, '#703509');
+    rect(c, 0, -s * 0.33, w, s * 0.71, s * 0.18);
+    c.fillStyle = rim;
+    c.fill();
+    rect(c, 0, -s * 0.28, w - s * 0.05, s * 0.58, s * 0.134);
+    const bed = c.createLinearGradient(0, -s * 0.28, 0, s * 0.3);
+    bed.addColorStop(0, '#001010');
+    bed.addColorStop(0.52, '#10332f');
+    bed.addColorStop(1, '#1d5342');
+    c.fillStyle = bed;
+    c.fill();
+    c.restore();
+    const d = s * (0.81 + Math.sin(pop * Math.PI) * 0.104);
+    this.icon('icon_star_coin', star, y, d, d);
+    this.text(amount, star + (w + s * 0.31) * 0.5, y, s * 0.42, '#fff2c2', w - s * 0.55);
     const right = W - pad - s * 0.5;
-    action(right, st.muted ? 'btn_sound_off' : 'btn_sound_on', 'btn_mute');
+    action(right, 'btn_mute');
+    if (!menu) action(right - s * 1.21, 'btn_hint');
     const cal = !menu && st.snap.mode === GameMode.CalendarSingle;
-    if (!menu) action(right - s * 1.21, 'btn_hint', 'btn_hint');
     const t = cal ? '日历 ' + st.snap.calendarIndex : '第' + st.snap.playerLevel + '关';
-    const cx = W * 0.537;
-    this.c.save();
-    this.c.shadowColor = '#001d1be6';
-    this.c.shadowBlur = 5;
-    this.c.shadowOffsetY = 4;
-    this.text(t, cx, y, s * (menu ? 0.56 : 0.705), ivory, W * 0.272);
-    this.c.restore();
-    if (!menu && t.length < 5) {
-      const w = t.length === 3 ? 0.134 : 0.151;
-      this.sparkle(cx - W * w, y, s * 0.147);
-      this.sparkle(cx + W * w, y, s * 0.147);
-    }
+    const span = s * (t.length <= 3 ? 3.13 : 3.56);
+    const cx = menu ? Math.max(W / 2, star + w + span / 2 + s * 0.14) : W * 0.54;
+    crest(c, cx, y, span, s * 0.914);
+    giltText(c, t, cx, y - s * 0.013, s * 0.526, this.font, span * 0.65);
     return topY + s;
   }
 
@@ -281,7 +306,11 @@ export class EnamelHud {
       for (const item of g.items) {
         const cx = x + item.textX * h;
         if (item.count > 0) {
-          this.text('×' + item.count, cx, g.y, 0.49 * h, ivory, 0.99 * h);
+          const n = String(item.count);
+          const offset = n.length === 1 ? 0.26 : 0.33;
+          this.text('×', cx - offset * h, g.y, h * 0.35, '#ffc664', h * 0.31);
+          this.text(n, cx + h * 0.139, g.y + h * 0.033, h * 0.5, '#05201b', h * 0.65);
+          this.text(n, cx + h * 0.139, g.y, h * 0.5, ivory, h * 0.65);
         } else {
           const c = this.c;
           c.save();
@@ -311,31 +340,46 @@ export class EnamelHud {
     c.restore();
   }
 
+  readonly menuMotion = new MenuMotion();
+
   drawer(L: LayoutMetrics, st: Render2DState, blend: number, tab: DrawerTab) {
-    drawMenu(this, L, st, blend, tab);
+    drawMenu(this, L, st, blend, tab, this.menuMotion);
   }
 
   choice(x: number, y: number, w: number, h: number, text: string, active: boolean) {
-    this.key(x, y, w, h, Math.min(h * 0.32, 15), active);
-    this.text(text, x + w / 2, y + h / 2, Math.min(h * 0.4, 15), active ? ivory : ink, w * 0.87);
+    const main = active && w > 104;
+    button(this.c, x, y, w, h, main ? 'red' : active ? 'jade' : 'ivory');
+    const size = Math.min(h * 0.405, main ? 21 : 17);
+    if (main) giltText(this.c, text, x + w / 2, y + h * 0.49, size, this.font, w * 0.85);
+    else this.text(text, x + w / 2, y + h / 2, size, active ? ivory : ink, w * 0.85);
   }
 
   inventory(x: number, y: number, s: number, count: number, muted: boolean) {
     const price = count <= 0;
     const text = price ? '+' : count > 99 ? '99+' : String(count);
     const c = this.c;
-    const w = s * (text.length > 2 ? 0.48 : text.length === 2 ? 0.405 : 0.338),
-      h = 0.338 * s;
-    const cx = x + s * 0.487 - w * 0.5,
-      cy = y + s * 0.323;
+    const w = s * (text.length > 2 ? 0.52 : text.length === 2 ? 0.443 : 0.364),
+      h = s * 0.364;
+    const cx = x + s * 0.487 - w * 0.5, cy = y + s * 0.306;
+    // Tiny inset counters reuse the finish of the top register. Keep their
+    // profiles shallow so they never hide the neighbouring tool silhouettes.
     c.save();
-    rect(c, cx - w / 2, cy - h / 2, w, h, h * 0.49);
-    c.fillStyle = muted ? '#495454' : price ? '#a83c0e' : '#073c37';
+    c.translate(cx, cy);
+    rect(c, -w / 2, -h / 2, w, h, h * 0.5);
+    const rim = c.createLinearGradient(0, -h / 2, 0, h / 2);
+    rim.addColorStop(0, muted ? '#dedecb' : '#fffcce');
+    rim.addColorStop(0.53, muted ? '#877660' : '#ca741b');
+    rim.addColorStop(1, muted ? '#bcbaa4' : '#ffda79');
+    c.fillStyle = rim;
     c.fill();
-    c.strokeStyle = muted ? '#c9c5ae' : '#ffe39c';
-    c.lineWidth = Math.max(1, s * 0.023);
-    c.stroke();
-    this.text(text, cx, cy, s * (price ? 0.305 : 0.231), ivory, w * 0.82);
+    rect(c, -w / 2 + h * 0.083, -h * 0.42, w - h * 0.166, h * 0.84, h * 0.42);
+    const face = c.createLinearGradient(0, -h * 0.4, 0, h * 0.4);
+    face.addColorStop(0, muted ? '#696e66' : price ? '#ff7234' : '#278573');
+    face.addColorStop(0.55, muted ? '#494e4c' : price ? '#b51f0c' : '#075042');
+    face.addColorStop(1, muted ? '#343b39' : price ? '#751507' : '#032725');
+    c.fillStyle = face;
+    c.fill();
+    this.text(text, 0, 0, s * (price ? 0.291 : 0.227), ivory, w - h * 0.244);
     c.restore();
   }
 
@@ -349,10 +393,11 @@ export class EnamelHud {
     c.fillStyle = 'rgba(3,27,26,.66)';
     c.fillRect(0, 0, L.W, L.H);
     this.hit('cancel_tool', 0, 0, L.W, L.H);
-    this.key(x, y, w, h, 20);
+    cabinet(c, x, y, w, h, false);
+    crest(c, L.W / 2, y + 25, Math.min(w - 36, 218), 47);
     this.hit('drawer_noop', x, y, w, h);
     const targeted = type === BoosterType.Hammer || type === BoosterType.FreeMove || type === BoosterType.Reverse;
-    this.text('补充' + toolNames[type], L.W / 2, y + 34, 22);
+    giltText(c, '补充' + toolNames[type], L.W / 2, y + 25, 21, this.font, w * 0.54);
     this.text(
       boosterPrice(type) +
         ' 金币购买 ' +
@@ -364,11 +409,11 @@ export class EnamelHud {
       ink,
       w - 32,
     );
-    const bw = (w - 48) / 2;
+    const bw = (w - 56) / 2;
     for (let i = 0; i < 2; i++) {
-      const bx = x + 17 + i * (bw + 14);
-      this.choice(bx, y + 104, bw, 44, i ? (targeted ? '选择目标' : '购买并使用') : '取消', !!i);
-      this.hit(i ? 'buy_tool' : 'cancel_tool', bx, y + 104, bw, 44, type);
+      const bx = x + 21 + i * (bw + 14);
+      this.choice(bx, y + 98, bw, 44, i ? (targeted ? '选择目标' : '购买并使用') : '取消', !!i);
+      this.hit(i ? 'buy_tool' : 'cancel_tool', bx, y + 98, bw, 44, type);
     }
     c.restore();
   }

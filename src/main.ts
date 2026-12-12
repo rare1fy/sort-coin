@@ -312,6 +312,20 @@ function bootstrap(): void {
     persist();
   };
 
+  const requestHint = () => {
+    // A suggested source may differ from the current selection. Return the
+    // selected stack to its groove before placing a guide on another pair.
+    if (engine.selectedSlot !== null) {
+      engine.activateBooster(BoosterType.None);
+      syncAll();
+    }
+    const hint = engine.getHint();
+    activeHint = hint.kind === 'none' ? null : hint;
+    view.setHintSlots(hint.kind === 'move' ? [hint.sourceSlot, hint.targetSlot] : null);
+    if (hint.kind === 'deal') view.hintDeal();
+    return hint;
+  };
+
   const runButton = (hit: HitRegion2D) => {
     if (purchase) {
       const buy = purchase;
@@ -413,11 +427,8 @@ function bootstrap(): void {
           showToast('请点选亮起的币槽，或再次点道具取消');
           return;
         }
-        const h = engine.getHint();
-        activeHint = h.kind === 'none' ? null : h;
-        view.setHintSlots(h.kind === 'move' ? [h.sourceSlot, h.targetSlot] : null);
+        const h = requestHint();
         if (h.kind === 'deal') {
-          view.hintDeal();
           showToast('按下发币，补充新硬币', undefined, '#ffe578', 1.4);
         } else if (h.kind === 'none') {
           showToast(
@@ -551,10 +562,7 @@ function bootstrap(): void {
     if (type !== 'down' || !playable()) return;
     audio.unlock();
     if (code === 'KeyH' && engine.activeBooster === BoosterType.None) {
-      const h = engine.getHint();
-      activeHint = h.kind === 'none' ? null : h;
-      if (h.kind === 'deal') view.hintDeal();
-      view.setHintSlots(h.kind === 'move' ? [h.sourceSlot, h.targetSlot] : null);
+      requestHint();
     } else if (code === 'KeyZ' && engine.mode === GameMode.CalendarSingle) {
       useTool(BoosterType.Undo);
     } else if (code === 'KeyR') {

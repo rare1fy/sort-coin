@@ -2,7 +2,7 @@
   "name": "pocket-sort",
   "version": "1.0.0",
   "private": true,
-  "description": "皇家铸币坊（Pocket Sort · Royal Mint）：精准复刻 Pocket Sort: Coin Puzzle 全部核心算法与关卡体系，重制 3D 铸币工坊模型与 Boutique UI（Web 单文件 + 微信小游戏双端）",
+  "description": "解压币需的 · 3D 珐琅硬币收纳游戏（Web 与微信小游戏）",
   "type": "module",
   "scripts": {
     "dev": "vite",

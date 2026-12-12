@@ -3,6 +3,7 @@ import { TableControls, validTargets } from '../src/controls';
 import { PocketSortEngine } from '../src/core/engine';
 import { SeededDealRandom } from '../src/core/rng';
 import { BoosterType as Tool, CoinType, GameMode, SlotState, type GameEvent } from '../src/core/types';
+import { quickRentIndex } from '../src/present/enamel/rack';
 import type { TableView } from '../src/present/view2d';
 
 // Hit rectangles are deliberately simple here. The projection has separate tests.
@@ -16,11 +17,11 @@ function setup() {
     events.push(...engine.drainEvents());
     snap = engine.getSnapshot();
   };
-  const pickBoard: TableView['pickBoard'] = (x, y, _s, prefer) => {
+  const pickBoard: TableView['pickBoard'] = (x, y, s, prefer) => {
     if (y === 50) return { kind: 'deal_button' };
     const slotIndex = Math.round(x / 40);
     if (y >= 40 || slotIndex < 0 || slotIndex >= engine.slots.length) return null;
-    return { kind: 'slot', slotIndex, coinIdx: prefer ? y : undefined, isQuickRent: slotIndex === 6 };
+    return { kind: 'slot', slotIndex, coinIdx: prefer ? y : undefined, isQuickRent: slotIndex === quickRentIndex(s) };
   };
   const view = {
     pickBoard,
@@ -129,6 +130,23 @@ describe('Table gestures', () => {
     expect(engine.gold).toBe(gold);
     expect(engine.slots[5].state).toBe(SlotState.Free);
     expect(actions.useTool).not.toHaveBeenCalled();
+  });
+
+  it('reserves the hourglass for a fresh tap after a rejected drop or a deselection', () => {
+    const { send, engine, tap, actions } = setup();
+    const remaining = engine.boosterCounts[Tool.RentSlot];
+    send('down', 0);
+    send('move', 6 * 40);
+    send('up', 6 * 40);
+    tap(0);
+    tap(6);
+    expect(engine.selectedSlot).toBeNull();
+    expect(actions.useTool).not.toHaveBeenCalled();
+    expect(engine.boosterCounts[Tool.RentSlot]).toBe(remaining);
+    tap(6);
+    expect(actions.useTool).toHaveBeenCalledTimes(1);
+    expect(actions.useTool).toHaveBeenCalledWith(Tool.RentSlot);
+    expect(engine.boosterCounts[Tool.RentSlot]).toBe(remaining - 1);
   });
 
   it('keeps the free move armed on cancel, then takes the picked middle group once', () => {

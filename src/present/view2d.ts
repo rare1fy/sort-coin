@@ -1,8 +1,9 @@
 // Shared HUD, animation and input. Retain Canvas2D for devices without WebGL.
+import { faceAnchor, guideCurve, paintGuide, shineGuide } from './guide';
 import { Grip, drawDropTarget, type GripPose } from './grip';
 import { Feedback, type FeedbackKind } from './feedback';
-import { boosterBlock, boosterPrice, rentTarget } from '../core/boosters';
-import { toolSeat, toolsFor, type GoalSeat } from './enamel/rack';
+import { boosterBlock, boosterPrice } from '../core/boosters';
+import { quickRentIndex, rentLidIndex, toolSeat, toolsFor, type GoalSeat } from './enamel/rack';
 import { Lid } from './enamel/ornaments';
 import { EnamelTable } from './enamel/scene';
 import {
@@ -19,6 +20,8 @@ import {
   slotAt,
   type EnamelLayout,
 } from './enamel/layout';
+import { cabinet, crest, pressTrim } from './enamel/trim';
+import { giltText } from './enamel/coins';
 import { EnamelHud } from './enamel/hud';
 import {
   CASINO_2D_DIMS,
@@ -442,6 +445,11 @@ export class TableView {
   }
 
   private firstMoveGuide = 0;
+
+  private get guideBlocked() {
+    return !!(this.intro || this.grip || this.flyingCoins.length || this.coinGlides.size ||
+      this.mergeAnims.length || this.coinSelectLift.size || this.flipAnims.size || this.hammerAnims.length);
+  }
   private goldFrom?: { x: number; y: number; t: number };
   private intro = 0;
   private inLobby?: boolean;
@@ -507,6 +515,27 @@ export class TableView {
   }
 
   private grip?: Grip;
+  private liftTime = 0;
+  private readonly lifting: GripPose[] = [];
+
+  // Interpolate from the actual lifted grooves, including when the release
+  // comes before the first frame of the drag. Draw and release use one pose.
+  private heldPose(g: Grip, i: number) {
+    const p = g.pose(this.layout, i);
+    const start = this.lifting[i];
+    if (g.tool || !start || this.liftTime >= 0.126) return p;
+    const back = g.uids.length - 1 - i;
+    const u = Math.min(1, this.liftTime / (0.098 + Math.min(0.028, back * 0.005)));
+    const e = easeOutCubic(u);
+    p.x = start.x + (p.x - start.x) * e;
+    p.y = start.y + (p.y - start.y) * e - Math.sin(u * Math.PI) * this.layout.slotRects[2].w * 0.064;
+    p.z = start.z + (p.z - start.z) * e;
+    p.scale = start.scale + (p.scale - start.scale) * e;
+    p.turn = p.turn * e + 0.13 * Math.sin(u * Math.PI);
+    p.spin *= e;
+    p.tilt = start.tilt! + (COIN_TILT - LIFT_ANGLE - start.tilt!) * e;
+    return p;
+  }
   private readonly fx = new Feedback();
   onImpact?: (kind: 'land' | 'merge', value: number) => void;
   private pressed?: HitRegion2D;
@@ -530,6 +559,20 @@ export class TableView {
       const g = Grip.pick(snap, x, y);
       if (!g) return;
       this.grip = g;
+      this.liftTime = 0;
+      this.lifting.length = 0;
+      for (let i = 0; i < g.uids.length; i++) {
+        const uid = g.uids[i];
+        const lift = this.coinSelectLift.get(uid) ?? 0;
+        const idx = snap.selectedRange!.start + i;
+        const seat = seatPoint(g.source, idx);
+        seat.z += lift * LIFT_HEIGHT;
+        const origin = this.table ? project(this.layout as EnamelLayout, seat) : this.getCoinPos(g.source, idx);
+        this.lifting.push({
+          x: origin.x, y: origin.y - (this.table ? 0 : lift * 7.5), z: seat.z,
+          turn: 0, spin: 0, tilt: COIN_TILT - lift * LIFT_ANGLE, scale: 1 + lift * LIFT_SCALE,
+        });
+      }
       this.revision++;
       // A new gesture can interrupt the last few frames of a landing.
       this.flyingCoins = this.flyingCoins.filter((f) => !g.uids.includes(f.uid));
@@ -571,7 +614,7 @@ export class TableView {
     g.uids.forEach((uid, i) => {
       const prev = this.prevCoinMeta.get(uid);
       if (!prev) return;
-      const grab = g.pose(this.layout, i);
+      const grab = this.heldPose(g, i);
       const dist = Math.hypot(prev.x - grab.x, prev.y - grab.y);
       this.coinSelectLift.delete(uid);
       this.flyingCoins.push({
@@ -603,7 +646,7 @@ export class TableView {
     if (!g) return;
     const l = this.layout as EnamelLayout,
       t = this.table;
-    const p = g.pose(l, g.uids.length - 1);
+    const p = this.heldPose(g, g.uids.length - 1);
     const d = l.slotRects[2].w;
     if (g.changed) {
       this.fx.trail(p.x, p.y, d, g.capacity ? '#93ffe8' : '#ffdb71');
@@ -620,7 +663,7 @@ export class TableView {
     for (let i = 0; i < g.uids.length; i++) {
       const m = this.prevCoinMeta.get(g.uids[i]);
       if (!m) continue;
-      const a = g.pose(l, i),
+      const a = i === g.uids.length - 1 ? p : this.heldPose(g, i),
         front = i === g.uids.length - 1;
       if (t) {
         const pt = unproject(l, a.x, a.y, a.z);
@@ -634,9 +677,9 @@ export class TableView {
           size,
           front,
           a.turn,
-          COIN_TILT - LIFT_ANGLE,
+          a.tilt ?? COIN_TILT - LIFT_ANGLE,
           a.spin,
-          0.4,
+          0.41 + g.bank * 0.23,
         );
       } else
         this.drawUprightCoin(
@@ -791,6 +834,7 @@ export class TableView {
     this.revision++;
     this.idleUpdate = false;
     this.hintSlots = pair;
+    this.firstMoveGuide = pair ? 2.8 : 0;
   }
 
   // Optional QA override to stress-test horizontal 9-slice Header Group with arbitrary wide goals
@@ -1126,8 +1170,9 @@ export class TableView {
               t: 0,
               grab,
               announce: k === 0 ? movedCount : 0,
-              delay: k * (grab?.scale ? 0.024 : 0.038),
-              dur: grab ? 0.185 : this.table ? 0.295 : 0.21,
+              delay: k * (grab ? 0.022 : 0.033),
+              dur: grab ? Math.min(0.255, 0.152 + Math.hypot(toPt.x - fromX, toPt.y - fromY) / 2000)
+                : this.table ? 0.285 : 0.21,
               arcH: grab ? 15 : 40 + Math.min(44, Math.hypot(toPt.x - fromX, toPt.y - fromY) * 0.16),
               fromDeal: false,
               source: { slot: ev.srcSlot, index: prev?.idx ?? Math.max(0, ev.srcStartIdx + k) },
@@ -1392,7 +1437,7 @@ export class TableView {
     this.fx.update(dt);
     this.intro = Math.max(0, this.intro - dt);
     if (
-      st &&
+      st && !this.hintSlots &&
       (st.drawerOpen ||
         st.showTitle ||
         st.snap.mergesTotal ||
@@ -1402,7 +1447,8 @@ export class TableView {
         st.snap.activeBooster)
     )
       this.firstMoveGuide = 0;
-    this.firstMoveGuide = Math.max(0, this.firstMoveGuide - dt);
+    if (!this.guideBlocked && !st?.drawerOpen && !st?.modalOpen)
+      this.firstMoveGuide = Math.max(0, this.firstMoveGuide - dt);
     if (this.goldFrom) {
       if (this.goldFrom.t < 0) {
         if (this.mergeAnims.some((m) => m.flashFired) || !this.mergeAnims.length) this.goldFrom.t = 0;
@@ -1414,6 +1460,7 @@ export class TableView {
     }
     this.tickFinale(dt);
     this.grip?.update(dt);
+    if (this.grip && this.liftTime < 0.126) this.liftTime += dt;
     this.focusMoving = false;
     this.shadeMoving = false;
     // 1. Tactile spring physics on the 3-layer nested 2.5D "发币" plunger button!
@@ -1477,7 +1524,7 @@ export class TableView {
           const cur = this.coinSelectLift.get(uid) ?? 0;
           if (!inSel && cur === 0) continue;
           const tgt = inSel ? 1 : 0;
-          const next = cur + (tgt - cur) * Math.min(1, dt * (inSel ? 18 : 14));
+          const next = tgt + (cur - tgt) * Math.exp(-dt * (inSel ? 24 : 19));
           if (Math.abs(tgt - next) < 0.004) {
             if (tgt === 0) this.coinSelectLift.delete(uid);
             else this.coinSelectLift.set(uid, 1);
@@ -1546,7 +1593,12 @@ export class TableView {
       // Phase 1: Spawn luminous cream-gold candy sparkles right as each coin 0..N-1 crests its wave!
       while (ma.waveSparkIdx < ma.oldCoins.length && lt >= ma.waveSparkIdx * 0.019 + 0.055) {
         const oc = ma.oldCoins[ma.waveSparkIdx];
-        for (let k = 0; k < 2; k++) {
+        if (this.table && ma.waveSparkIdx % 2) {
+          ma.waveSparkIdx++;
+          continue;
+        }
+        for (let j = 0; j < (this.table ? 1 : 2); j++) {
+          const k = this.table ? (ma.waveSparkIdx / 2) % 2 : j;
           const ang = -Math.PI * 0.5 + (k === 0 ? -0.95 : 0.95) + (Math.random() - 0.5) * 0.45;
           const spd = 46 + Math.random() * 52;
           this.particles.push({
@@ -1569,7 +1621,11 @@ export class TableView {
       // Target the matching socket after the current stage is resolved.
       if (!ma.flashFired && lt >= 0.39) {
         ma.flashFired = true;
-        this.fx.emit('merge', ma.cx, ma.cy, this.layout.slotRects[ma.slotIndex].w * (ma.isNewTier ? 0.62 : 0.5));
+        const face = this.table && ma.spawnedUids.size
+          ? faceAnchor(this.layout as EnamelLayout, ma.slotIndex, ma.spawnedUids.size)
+          : undefined;
+        this.fx.merge(ma.cx, ma.cy, this.layout.slotRects[ma.slotIndex].w * (ma.isNewTier ? 0.62 : 0.5),
+          ma.isNewTier, face);
         if (!this.table)
           this.spawnBurst(ma.cx, ma.cy, ma.isNewTier ? 22 : 16, ma.isNewTier ? '#fff078' : '#ffe55c');
         this.boardShake = Math.max(this.boardShake, ma.isNewTier ? 3.8 : 2.2);
@@ -1734,7 +1790,7 @@ export class TableView {
       }
     }
 
-    const quickRentIdx = this.findQuickRentSlotIndex(snap);
+    const quickRentIdx = quickRentIndex(snap);
     if (this.table) {
       const layout = L as EnamelLayout;
       const slotIndex = slotAt(layout, x, y);
@@ -1890,18 +1946,6 @@ export class TableView {
     return null;
   }
 
-  private findQuickRentSlotIndex(snap: EngineSnapshot): number {
-    if (
-      snap.mode !== GameMode.MainCampaign ||
-      snap.activeBooster !== BoosterType.None ||
-      snap.selectedSlot !== null ||
-      (snap.boosterCounts[BoosterType.RentSlot] ?? 0) <= 0
-    )
-      return -1;
-    const slot = rentTarget(snap.slots);
-    return slot && (slot.state === SlotState.Locked || slot.state === SlotState.RentLocked) ? slot.index : -1;
-  }
-
   private findPrimaryLockedSlotIndex(snap: EngineSnapshot, quickRentIdx: number): number {
     const topLeft = snap.slots[10];
     if (topLeft && topLeft.state === SlotState.Locked && 10 !== quickRentIdx) return 10;
@@ -1914,6 +1958,7 @@ export class TableView {
   render(st: Render2DState): void {
     const ctx = this.ctx;
     const L = this.layout;
+    const menuMoving = this.enamel.menuMotion.update(st, this.frameSeconds);
     let hudKey = '',
       shadeKey = '';
     if (this.table || !HAS_DOM) {
@@ -1921,6 +1966,7 @@ export class TableView {
       const lease = s.slots.find((slot) => slot.state === SlotState.RentOpened);
       const rentSec = lease ? Math.ceil(lease.rentTimeLeft) : -1;
       const change =
+        menuMoving ||
         this.drawerBlend !== Number(st.drawerOpen) ||
         (this.modalBlend > 0 && this.modalBlend < 1) ||
         this.titleBlend !== Number(st.showTitle);
@@ -1939,7 +1985,7 @@ export class TableView {
         !this.modalBlend &&
         !st.purchase &&
         !this.grip &&
-        (st.activeHint?.kind === 'move' || s.selectedSlot !== null);
+        s.selectedSlot !== null;
       const paint =
         (motion && this.overlayOnCoins) ||
         this.particles.some((p) => p.kind === 'sprite') ||
@@ -1957,7 +2003,7 @@ export class TableView {
         this.pendingFinale ||
         this.fx.active ||
         this.grip?.changed ||
-        this.grip?.bank ||
+        (this.grip && (this.grip.moving || this.liftTime < 0.126)) ||
         motion ||
         this.particles.length ||
         this.goalOrbs.length ||
@@ -1999,6 +2045,7 @@ export class TableView {
         st.toast?.text,
         st.toast?.subText,
         st.activeHint?.kind,
+        this.guideBlocked,
       ].join('/');
       // Cap the intro glint alone. Keep physical animations at full cadence.
       const frame = running
@@ -2010,8 +2057,9 @@ export class TableView {
       if (!motion && !pulse) shadeKey = this.revision + '/' + st.showTitle + '/' + (rentSec < 0);
     }
     const shake = (this.boardShake * this.boardShakeT) / 0.24;
-    const shakeX = shake ? (Math.random() - 0.5) * shake * 1.4 : 0,
-      shakeY = shake ? (Math.random() - 0.5) * shake : 0;
+    // A damped impulse has a repeatable direction on both 30 and 120 Hz screens.
+    const shakeX = shake * 0.29 * Math.sin(this.boardShakeT * 104.72),
+      shakeY = shake * 0.79 * Math.sin(this.boardShakeT * 69.81);
     this.shakeX = shakeX;
     this.shakeY = shakeY;
     if (st.drawerOpen) this.lastDrawerTab = st.drawerTab;
@@ -2052,7 +2100,11 @@ export class TableView {
       }
     } else this.drawMintCheckerBackground();
     const refresh = !this.table || this.table.paintHud;
-    if (refresh) this.hits = [];
+    if (refresh) {
+      this.hits = [];
+      const p = this.pressed;
+      pressTrim(ctx, p && !st.drawerOpen && !st.purchase && !this.modalBlend && p.id !== 'drawer_noop' && p.w < L.W * 0.96 ? p : undefined);
+    }
     ctx.save();
     ctx.translate(shakeX, shakeY);
     if (!this.table) this.drawSprite('tray_empty', L.trayX, L.trayY, L.trayW, L.trayH);
@@ -2065,16 +2117,6 @@ export class TableView {
       this.drawDebrisCoins();
       this.drawHammerAnims();
       this.drawGrip(refresh);
-    }
-    if (
-      refresh &&
-      !st.showTitle &&
-      st.activeHint &&
-      st.activeHint.kind === 'move' &&
-      this.titleBlend < 0.05 &&
-      this.drawerBlend < 0.05
-    ) {
-      this.drawHintArrow(st.activeHint.sourceSlot, st.activeHint.targetSlot, st.clock);
     }
     ctx.restore();
 
@@ -2133,6 +2175,8 @@ export class TableView {
         this.pendingFinale === 'win' ||
         this.pendingFinale === 'fail'
       ) {
+        const p = this.pressed;
+        pressTrim(ctx, p && p.id !== 'drawer_noop' && p.w < L.W * 0.96 ? p : undefined);
         this.hits.length = 0;
         this.addHit('drawer_noop', 0, 0, L.W, L.H);
       }
@@ -2147,7 +2191,7 @@ export class TableView {
     }
     // 7. VFX Sparkles, Shards & Goal Resonance Comets
     if (!st.showTitle && !st.drawerOpen && !st.purchase && !this.modalBlend) {
-      this.drawGuide(st, refresh);
+      if (!this.guideBlocked && this.drawerBlend < 0.05) this.drawGuide(st, refresh);
       if (this.table && this.goldFrom && this.goldFrom.t >= 0) {
         const f = this.goldFrom,
           t = f.t,
@@ -2182,12 +2226,6 @@ export class TableView {
         st.toast.alpha > 0.01
       ) {
         this.drawToast(st.toast);
-      }
-      const p = this.pressed;
-      if (p && p.id !== 'drawer_noop' && p.id !== 'booster' && p.w < L.W * 0.96) {
-        rrPath(ctx, p.x + 2, p.y + 2, p.w - 4, p.h - 4, Math.min(15, p.h * 0.34));
-        ctx.fillStyle = 'rgba(92,42,5,.16)';
-        ctx.fill();
       }
     }
     ctx.restore();
@@ -2255,7 +2293,7 @@ export class TableView {
   private drawSlotsAndCoins(st: Render2DState): void {
     const ctx = this.ctx;
     const { snap, clock } = st;
-    const quickRentIdx = this.findQuickRentSlotIndex(snap);
+    const quickRentIdx = rentLidIndex(snap);
     const primaryLockIdx = this.findPrimaryLockedSlotIndex(snap, quickRentIdx);
 
     // Hide flying coins AND newly spawned coins during Phases 0-2 of their Wave-Merge choreography!
@@ -2413,7 +2451,7 @@ export class TableView {
         // Elastic squash-and-stretch on landing
         const lb = this.landingBounce.get(coin.uid) ?? 0;
         if (lb > 0) {
-          const s = Math.sin(lb * Math.PI) * (this.table ? 0.4 : 1);
+          const s = this.table ? Math.sin((1 - lb) * Math.PI * 2.55) * lb * 0.49 : Math.sin(lb * Math.PI);
           sx *= 1 + s * 0.13;
           sy *= 1 - s * 0.11;
           cy += s * 2.5;
@@ -2457,6 +2495,8 @@ export class TableView {
             selLift,
             fa ? Math.PI * Math.min(1, fa.t / 0.28) : 0,
             gl ? Math.sin(gl.t * Math.PI) : 0,
+            sp ? Math.sin(sp.u * Math.PI) * 0.95 : 0,
+            lb,
           );
           continue;
         }
@@ -3134,6 +3174,8 @@ export class TableView {
     lift = 0,
     turn = 0,
     glide = 0,
+    reveal = 0,
+    impact = 0,
   ) {
     const table = this.table!;
     const L = this.layout as EnamelLayout;
@@ -3165,7 +3207,8 @@ export class TableView {
       point.y += spring * 0.12;
       turn += spring * 0.23;
     }
-    point.z += lift * LIFT_HEIGHT + glide * 0.95;
+    const settle = Math.sin((1 - impact) * Math.PI * 2.55) * impact;
+    point.z += lift * LIFT_HEIGHT + glide * 0.95 + reveal * 0.61 - settle * 0.052;
     table.batch.put(
       type,
       tier,
@@ -3174,10 +3217,10 @@ export class TableView {
       DIAMETER * sx,
       DIAMETER * sy,
       front,
-      turn + glide * 0.68,
-      COIN_TILT - lift * LIFT_ANGLE,
-      0,
-      lift * 0.66,
+      turn + glide * 0.68 - reveal * 0.49 + settle * 0.097,
+      COIN_TILT - lift * LIFT_ANGLE - reveal * 0.29 + settle * 0.062,
+      reveal * 0.21 - settle * 0.054,
+      lift * 0.66 + reveal * 0.91 + impact * 0.29,
     );
     if (!table.paintHud || stage <= 0) return;
     const { x, y, size } = project(L, point);
@@ -3215,9 +3258,7 @@ export class TableView {
     const a = Math.sin(u * Math.PI);
     const lift = fc.startLift * (1 - ease);
     const height = fc.grab
-      ? fc.returning
-        ? 0.39
-        : 0.16
+      ? Math.max(fc.returning ? 0.39 : 0.16, 1.14 - start.z * 0.72)
       : 1.16 + Math.min(0.59, Math.hypot(end.x - start.x, end.y - start.y) * 0.15);
     const path = (t: number) => {
       const g = t * t * (3 - 2 * t);
@@ -3231,7 +3272,7 @@ export class TableView {
     const contact = project(L, { ...point, z: start.z + (end.z - start.z) * ease });
     const dir = end.x >= start.x ? 1 : -1;
     const turn = fc.grab
-      ? fc.grab.turn * (1 - ease) + dir * a * 0.25
+      ? fc.grab.turn * (1 - ease) + dir * a * (fc.returning ? 0.48 : 0.32)
       : dir * (fc.fromDeal ? 2 * Math.PI * ease : 1.39 * a);
     const w = DIAMETER * (fc.startScale + (1 - fc.startScale) * ease);
     this.enamel.shadow(table.shade, contact.x, contact.y, contact.size, Math.max(a, lift * 0.56));
@@ -3251,8 +3292,9 @@ export class TableView {
       w,
       true,
       turn,
-      fc.grab ? COIN_TILT - LIFT_ANGLE * (1 - ease) - a * 0.12 : COIN_TILT - a * 0.46 - lift * LIFT_ANGLE,
-      fc.grab ? fc.grab.spin * (1 - ease) : dir * a * 0.24,
+      fc.grab ? COIN_TILT + ((fc.grab.tilt ?? COIN_TILT - LIFT_ANGLE) - COIN_TILT) * (1 - ease) - a * 0.12
+        : COIN_TILT - a * 0.46 - lift * LIFT_ANGLE,
+      fc.grab ? fc.grab.spin * (1 - ease) + dir * 0.135 * a : dir * a * 0.24,
       (1 - a) * lift * 0.66 + a * 0.33,
     );
   }
@@ -3681,100 +3723,47 @@ export class TableView {
   }
 
   private drawGuide(st: Render2DState, refresh: boolean) {
-    const s = st.snap,
-      l = this.layout;
-    if (
-      this.grip ||
-      s.activeBooster ||
-      s.selectedSlot !== null ||
-      s.isNoMoreMoves ||
-      st.activeHint?.kind === 'move'
-    )
-      return;
-    const first =
-      s.mode === GameMode.MainCampaign &&
-      s.playerLevel === 1 &&
-      !s.mergesTotal &&
-      !s.dealCountOnLevel &&
-      s.slots[0].coins.length === 4 &&
-      s.slots[1].coins.length === 6 &&
+    const s = st.snap, l = this.layout;
+    if (s.activeBooster || s.selectedSlot !== null || s.isNoMoreMoves || s.calendarStatus !== 'playing') return;
+    const tutorial =
+      s.mode === GameMode.MainCampaign && s.playerLevel === 1 && !s.mergesTotal && !s.dealCountOnLevel &&
+      s.slots[0].coins.length === 4 && s.slots[1].coins.length === 6 &&
       s.slots[0].coins[3].tier === s.slots[1].coins[5].tier;
-    if (!first) return;
-    const a = l.slotRects[0],
-      b = l.slotRects[1];
-    const x1 = a.x + a.w / 2,
-      x2 = b.x + b.w / 2,
-      y = a.y + a.h - a.w * 0.35;
-    if (refresh) {
-      const c = this.ctx;
-      c.save();
-      const size = Math.min(16, a.w * 0.23),
-        w = Math.min(a.w * 1.7, size * 7.4);
-      const cx = (x1 + x2) * 0.5;
-      this.enamel.key(cx - w / 2, y - size * 0.88, w, size * 1.76, size * 0.86, true);
-      c.font = '900 ' + size + 'px ' + FONT;
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      c.fillStyle = '#fff4d2';
-      c.fillText('拖到一起', cx - size * 0.84, y, w * 0.68);
-      c.strokeStyle = '#ffdc72';
-      c.lineCap = 'round';
-      c.lineJoin = 'round';
-      c.lineWidth = size * 0.19;
-      const px = cx + size * 2.64;
-      c.beginPath();
-      c.moveTo(px - size * 1.13, y);
-      c.lineTo(px, y);
-      c.moveTo(px - size * 0.42, y - size * 0.38);
-      c.lineTo(px, y);
-      c.lineTo(px - size * 0.42, y + size * 0.38);
-      c.stroke();
-      c.restore();
-    }
+    const hint = st.activeHint;
+    const from = hint?.kind === 'move' ? hint.sourceSlot : tutorial ? 0 : -1;
+    const to = hint?.kind === 'move' ? hint.targetSlot : tutorial ? 1 : -1;
+    if (!s.slots[from]?.coins.length || !s.slots[to] || from === to) return;
+    const anchor = (i: number) => {
+      const n = s.slots[i].coins.length;
+      if (!n) {
+        const r = l.slotRects[i];
+        return { x: r.x + r.w / 2, y: r.y + r.h * 0.5, size: r.w * 0.9 };
+      }
+      return this.table ? faceAnchor(l as EnamelLayout, i, n) : this.getCoinPos(i, n - 1);
+    };
+    const a = anchor(from), b = anchor(to);
+    const curve = guideCurve(a, b, l.W, !s.slots[to].coins.length);
+    if (refresh) paintGuide(this.ctx, curve);
     if (this.firstMoveGuide && this.table) {
-      const u = Math.min(1, ((2.8 - this.firstMoveGuide) % 1.4) / 1.05);
-      const t = easeInOutCubic(u),
-        v = Math.sin(Math.PI * u);
-      const px = x1 + (x2 - x1) * t,
-        py = y - a.w * (0.31 + v * 0.24);
-      this.table.sparks.glow(px, py, 18, '#ffca50', v * 0.58);
-      this.table.sparks.put(px, py, 10, u * 1.27, '#fff8d2', v);
+      this.table.sparks.mesh.renderOrder = 1;
+      shineGuide(this.table.sparks, curve, this.firstMoveGuide);
     }
-  }
-
-  private drawHintArrow(srcIdx: number, dstIdx: number, clock: number): void {
-    const r1 = this.layout.slotRects[srcIdx];
-    const r2 = this.layout.slotRects[dstIdx];
-    if (!r1 || !r2) return;
-    const x1 = r1.x + r1.w * 0.5;
-    const y1 = r1.y + r1.h * 0.42;
-    const x2 = r2.x + r2.w * 0.5;
-    const y2 = r2.y + r2.h * 0.42;
-    const bounce = Math.sin(clock * 6.5) * 5;
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.strokeStyle = INK_DARK;
-    ctx.lineWidth = 8;
-    ctx.lineCap = 'round';
-    ctx.setLineDash([9, 8]);
-    ctx.beginPath();
-    ctx.moveTo(x1, y1 + bounce);
-    ctx.quadraticCurveTo((x1 + x2) * 0.5, Math.min(y1, y2) - 44 + bounce, x2, y2 + bounce);
-    ctx.stroke();
-
-    ctx.strokeStyle = '#ffe24d';
-    ctx.lineWidth = 4.5;
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.fillStyle = '#fff5b0';
-    ctx.beginPath();
-    ctx.arc(x2, y2 + bounce, 7.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = INK_DARK;
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-    ctx.restore();
+    if (!refresh || !tutorial || from !== 0 || to !== 1) return;
+    const r = l.slotRects[0], c = this.ctx;
+    const size = Math.min(15, r.w * 0.215);
+    const cx = (a.x + b.x) * 0.5, y = r.y + r.h - size * 1.06;
+    c.save();
+    c.font = '900 ' + size + 'px ' + FONT;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.lineWidth = 3;
+    c.lineJoin = 'round';
+    c.strokeStyle = '#133a31';
+    c.strokeText('拖到一起', cx, y);
+    c.fillStyle = '#fff3c8';
+    c.fillText('拖到一起', cx, y);
+    for (const side of [-1, 1]) this.enamel.sparkle(cx + side * size * 2.58, y - 1, size * 0.32);
+    c.restore();
   }
 
   private drawParticles(): void {
@@ -3854,8 +3843,9 @@ export class TableView {
     c.translate(mx, my);
     c.scale(scale, scale);
     c.translate(-mx, -my);
-    this.enamel.key(mx - w * 0.5, top, w, h, 28);
-    this.enamel.key(mx - 83, top - 11, 166, 36, 17, true);
+    cabinet(c, mx - w * 0.5, top, w, h, false);
+    const banner = Math.min(w - 36, 222);
+    crest(c, mx, top + 11, banner, 46);
     if (won) {
       for (const side of [-1, 1]) {
         this.enamel.sparkle(mx + side * 76, top + 56, 6);
@@ -3864,9 +3854,8 @@ export class TableView {
     }
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    c.font = '900 16px ' + FONT;
-    c.fillStyle = '#ffe9ab';
-    c.fillText(cal ? '日历挑战  ·  ' + s.calendarIndex : '第 ' + s.playerLevel + ' 关', mx, top + 7);
+    giltText(c, cal ? '日历挑战  ·  ' + s.calendarIndex : '第 ' + s.playerLevel + ' 关',
+      mx, top + 10, 18, FONT, banner * 0.69);
     c.fillStyle = INK_DARK;
     c.font = '900 26px ' + FONT;
     c.fillText(won ? '全部收齐' : !cal ? '暂时无路可走' : time ? '时间到' : '步数用完了', mx, top + 59, inner);

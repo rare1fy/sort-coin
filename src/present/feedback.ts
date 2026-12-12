@@ -9,13 +9,13 @@ const tau = 2 * Math.PI;
 
 // Duration in seconds, priority, maximum quads, default accent.
 const cues = {
-  trail: [0.17, 0, 2, gold],
+  trail: [0.145, 0, 2, gold],
   start: [0.36, 1, 2, gold],
   press: [0.15, 2, 2, pearl],
-  pick: [0.27, 2, 3, gold],
+  pick: [0.24, 2, 4, gold],
   snap: [0.22, 2, 5, mint],
   miss: [0.21, 2, 3, red],
-  land: [0.18, 1, 3, gold],
+  land: [0.19, 1, 4, gold],
   deal: [0.31, 2, 7, gold],
   merge: [0.58, 4, 18, gold],
   open: [0.49, 3, 8, gold],
@@ -42,6 +42,8 @@ interface Cue {
   age: number;
   color: string;
   seed: number;
+  dx: number;
+  dy: number;
 }
 
 // One pooled record per event, irrespective of particle count. Evaluate
@@ -55,6 +57,8 @@ export class Feedback {
     age: 0,
     color: '',
     seed: 0,
+    dx: 0,
+    dy: 0,
   }));
   private count = 0;
   private sequence = 0;
@@ -71,9 +75,35 @@ export class Feedback {
     this.add(kind, x, y, r, delay, color);
   }
 
-  // size is the projected diameter of a flying coin.
-  trail(x: number, y: number, size: number, color?: string) {
-    this.add('trail', x, y, size * 0.5, 0, color);
+  merge(x: number, y: number, r: number, promoted: boolean, face?: { x: number; y: number }) {
+    const e = this.add('merge', x, y, r, 0, promoted ? '#ffe887' : gold);
+    if (e && face) {
+      e.dx = face.x - x;
+      e.dy = face.y - y;
+    }
+  }
+
+  // Sample by distance. Tiny pointer jitters shouldn't generate a stationary
+  // cloud, and a quick turn should leave a trail along the actual gesture.
+  trail(x: number, y: number, size: number, color = gold) {
+    let dx = 0, dy = 0;
+    for (let i = 0; i < this.count; i++) {
+      const prev = this.queue[i];
+      if (prev.kind !== 'trail' || prev.color !== color) continue;
+      if (prev.age > 0.07) break;
+      const gap = Math.hypot(x - prev.x, y - prev.y);
+      if (gap < size * 0.105) return;
+      if (gap < size * 0.98) {
+        dx = x - prev.x;
+        dy = y - prev.y;
+      }
+      break;
+    }
+    const e = this.add('trail', x, y, size * 0.5, 0, color);
+    if (e) {
+      e.dx = dx;
+      e.dy = dy;
+    }
   }
 
   private add(kind: Kind, x: number, y: number, r: number, delay: number, color?: string) {
@@ -92,12 +122,14 @@ export class Feedback {
     }
     q[i] = e;
     e.kind = kind;
+    e.dx = e.dy = 0;
     e.x = x;
     e.y = y;
     e.r = r;
     e.age = -Math.max(0, delay);
     e.color = color ?? cues[kind][3];
     e.seed = (++this.sequence * 0.618034) % 1;
+    return e;
   }
 
   update(dt: number) {
@@ -138,17 +170,16 @@ function drawCue(s: Sparks, e: Cue, t: number) {
     pulse = 4 * t * f;
   switch (kind) {
     case 'trail': {
-      const a = tau * seed,
-        d = r * (0.34 + 0.62 * out);
-      s.glow(x, y, r * 0.77 * f, color, 0.22 * f);
-      s.put(
-        x + Math.cos(a) * d,
-        y + Math.sin(a) * d + r * t * 0.38,
-        r * (0.06 + 0.077 * seed) * f,
-        a + t,
-        pearl,
-        f * 0.86,
-      );
+      const { dx, dy } = e;
+      const span = Math.hypot(dx, dy);
+      if (span) {
+        s.streak(x - dx * 0.58, y - dy * 0.58, span * 1.72, r * (0.12 + 0.18 * f),
+          Math.atan2(dy, dx), color, 0.79 * f * f);
+        if (seed < 0.36) {
+          const side = (seed < 0.18 ? -1 : 1) * r * (0.24 + 0.31 * out) / span;
+          s.put(x - dy * side, y + dx * side, r * 0.145 * pulse, seed + t, pearl, pulse * f);
+        }
+      } else s.glow(x, y, r * 0.86, color, f * 0.24);
       break;
     }
     case 'start': {
@@ -159,14 +190,12 @@ function drawCue(s: Sparks, e: Cue, t: number) {
       break;
     }
     case 'press':
+      s.ring(x, y, r * (0.28 + out * 0.65), 0.8 + f * 1.5, color, 0.81 * f);
+      s.glow(x, y, 0.88 * r, color, 0.28 * f * f);
+      break;
     case 'pick':
-      s.ring(x, y, r * (kind === 'press' ? 0.28 + out * 0.65 : 0.92 + out * 0.38), 0.8 + f * 1.5, color, 0.81 * f);
-      if (kind === 'press') s.glow(x, y, 0.88 * r, color, 0.28 * f * f);
-      else
-        for (let j = 0; j < 2; j++) {
-          const a = j * Math.PI - 2.72 + 0.8 * out;
-          s.put(x + Math.cos(a) * r, y + Math.sin(a) * r, r * (0.26 - j * 0.1) * pulse, t, pearl, pulse);
-        }
+      s.ring(x, y, r * (0.91 + out * 0.32), 0.65 + f * 1.3, color, 0.69 * f);
+      rim(s, x, y - r * out * 0.33, r * 1.03, -2.98 + out * 1.49, color, pulse);
       break;
     case 'snap':
       s.ring(x, y, r * (0.94 + 0.47 * f * f), 1.8, color, f);
@@ -181,19 +210,21 @@ function drawCue(s: Sparks, e: Cue, t: number) {
       for (let j = -1; j <= 1; j += 2)
         s.streak(x, y - r * 0.16 * out, (1.0 + out * 0.48) * r, r * 0.25, j * 0.79, color, 1 - t * t);
       break;
-    case 'land':
-      s.glow(x, y + r * 0.71, r * 0.74, color, 0.49 * f * f);
-      for (let j = -1; j <= 1; j += 2)
-        s.streak(
-          x + j * r * (0.38 + 0.64 * out),
-          y + r * 0.61,
-          r * 0.87,
-          r * 0.126,
-          j < 0 ? Math.PI + 0.23 : -0.23,
-          pearl,
-          0.91 * f,
-        );
+    case 'land': {
+      // The first flash is at the contact patch. Energy then rolls up both
+      // sides, with a smaller secondary reflection on just one edge.
+      const bottom = y + r * 0.77;
+      s.glow(x, bottom, r * (0.57 + 0.38 * out), color, 0.74 * f * f * f);
+      const a = out * 1.24, dx = r * Math.sin(a), py = bottom - r * (1 - Math.cos(a));
+      const length = r * (0.3 + 0.78 * f);
+      s.streak(x - dx, py, length, r * 0.21, Math.PI + a, pearl, 0.94 * f);
+      s.streak(x + dx, py, length, r * 0.21, -a, pearl, 0.94 * f);
+      if (t > 0.25) {
+        const u = (t - 0.25) / 0.75;
+        s.put(x + (seed < 0.5 ? -dx : dx), py, 0.2 * r * 4 * u * (1 - u), u, gold, 0.82 * f);
+      }
       break;
+    }
     case 'deal':
     case 'open': {
       const opening = kind === 'open';
@@ -211,6 +242,8 @@ function drawCue(s: Sparks, e: Cue, t: number) {
       break;
     }
     case 'merge':
+      mergeBurst(s, e, t);
+      break;
     case 'hammer':
     case 'goal':
     case 'reward':
@@ -255,14 +288,78 @@ function drawCue(s: Sparks, e: Cue, t: number) {
   }
 }
 
+// Three tapered highlights following the tangent read as a single moving
+// reflection. They reuse the same instanced material as the other sparks.
+function rim(s: Sparks, x: number, y: number, r: number, angle: number, color: string, alpha: number) {
+  if (alpha < 0.015) return;
+  for (let i = 2; i > 0; i--) {
+    const a = angle - i * 0.33 + 0.11;
+    s.streak(x + Math.cos(a) * r, y + Math.sin(a) * r, 0.68 * r, r * 0.19,
+      a + Math.PI / 2, color, alpha * (i === 1 ? 1 : 0.57));
+  }
+  s.put(x + Math.cos(angle) * r, y + Math.sin(angle) * r, r * (0.13 + 0.1 * alpha), angle, pearl, alpha);
+}
+
+// The collapsing stack has already charged up the centre. Release it quickly,
+// clear the face of the new coin, then catch the light on the raised bevel.
+function mergeBurst(s: Sparks, e: Cue, t: number) {
+  const { x, y, r, color, seed } = e;
+  const promoted = color !== gold;
+  const reach = promoted ? 2.04 : 1.73;
+  if (t < 0.54) {
+    const f = 1 - t / 0.54;
+    const d = reach - (reach - 0.42) * f * f * f;
+    s.ring(x, y, r * d, 0.75 + 2.6 * f, color, 0.92 * f * f);
+  }
+  if (t < 0.24) {
+    const f = 1 - t / 0.24;
+    s.glow(x, y, r * 1.75, color, 0.91 * f * f);
+    s.streak(x - r * 0.31, y, r * (2.65 - f), r * 0.39, -0.17, pearl, f);
+    if (promoted) s.ring(x, y, r * (1.23 - 0.88 * f * f), 0.8 + 1.3 * f, pearl, f);
+  }
+
+  const tilt = (seed - 0.5) * 0.51;
+  for (let i = 0; i < 4; i++) {
+    const u = (t - (i % 2) * 0.038) / 0.37;
+    if (u < 0 || u >= 1) continue;
+    const f = 1 - u, a = tilt - 0.48 + (i % 2) * 1.19 + (i >= 2 ? Math.PI : 0);
+    const d = r * (0.59 + (reach - 0.59) * (1 - f * f));
+    s.streak(x + d * Math.cos(a), y + d * Math.sin(a), r * (0.28 + 1.09 * f), r * 0.23,
+      a, i % 2 ? gold : pearl, 0.96 * f);
+  }
+
+  // Match the new stack's 280 ms rise. Only the orbit follows it; the impulse stays at impact.
+  const follow = 1 - Math.pow(1 - Math.min(1, Math.max(0, (e.age - 0.01) / 0.28)), 3);
+  for (let i = 0; i < 2; i++) {
+    const u = (t - 0.088 - i * 0.084) / 0.82;
+    if (u < 0 || u >= 1) continue;
+    const f = 1 - u;
+    const angle = tilt - 2.91 + i * Math.PI + (1 - f * f) * 2.63;
+    rim(s, x + e.dx * follow, y + e.dy * follow, r * (1.19 - f * f * 0.4), angle, gold,
+      Math.min(1, u * 7) * (1 - u * u));
+  }
+
+  // Tiny tumbling brass flakes separate a promotion from an ordinary merge.
+  if (!promoted) return;
+  for (let i = 0; i < 4; i++) {
+    const u = (t - 0.052 * i) / 0.844;
+    if (u < 0 || u >= 1) continue;
+    const side = i % 2 ? 1 : -1;
+    const spin = seed * tau + u * (7 + i);
+    const px = x + side * r * (0.58 + u * (i < 2 ? 1.26 : 0.68));
+    const py = y - r * (0.3 + u * ((i < 2 ? 2.62 : 4.12) - u * 3.36));
+    s.confetti(px, py, r * (0.04 + 0.11 * Math.abs(Math.cos(spin))), r * 0.23,
+      spin, i < 2 ? gold : pearl, Math.min(1, (1 - u) * 2.3));
+  }
+}
+
 // Fast impact, a travelling pressure wave, then slower rim glints or chips.
 function burst(s: Sparks, e: Cue, t: number) {
   const { kind, x, y, r, color, seed } = e;
-  const merge = kind === 'merge',
-    hammer = kind === 'hammer';
-  const n = merge ? 16 : hammer ? 10 : kind === 'goal' ? 8 : 4;
+  const hammer = kind === 'hammer';
+  const n = hammer ? 10 : kind === 'goal' ? 8 : 4;
   const f = 1 - t,
-    reach = merge ? 2.18 : hammer ? 1.81 : 1.46;
+    reach = hammer ? 1.81 : 1.46;
   s.glow(x, y, r * reach, color, 0.78 * f * f * f);
   s.ring(x, y, r * (0.52 + (reach - 0.52) * (1 - f * f * f)), 1 + 2.4 * f, color, 0.91 * f * f);
   for (let i = 0; i < n; i++) {

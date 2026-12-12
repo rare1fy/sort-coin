@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CALENDAR_LEVELS } from '../src/core/data/calendarLevels';
 import { GameMode } from '../src/core/types';
 import { layoutFor } from '../src/present/enamel/layout';
-import { drawMenu, menuTab, type DrawerTab } from '../src/present/menu';
+import { drawMenu, menuTab, MenuMotion, type DrawerTab } from '../src/present/menu';
 
 function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true) {
   const layout = layoutFor(320, 568, { left: 0, top: 82, right: 0, bottom: 28 });
@@ -42,6 +42,26 @@ function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true
 }
 
 describe('Player menu', () => {
+  it('can reverse a switch in flight and stops repainting after a page turn', () => {
+    const motion = new MenuMotion();
+    const st = { drawerOpen: true, drawerTab: 'settings' as DrawerTab, muted: true, vibration: true, calendarPage: 0 };
+    expect(motion.update(st, 0.05)).toBe(true);
+    const mid = motion.sound;
+    expect(mid).toBeGreaterThan(0);
+    expect(mid).toBeLessThan(1);
+    st.muted = false;
+    motion.update(st, 0.02);
+    expect(motion.sound).toBeGreaterThan(mid);
+    expect(motion.update(st, 0.05)).toBe(false);
+    st.drawerTab = 'calendar';
+    expect(motion.update(st, 0.05)).toBe(true);
+    expect(motion.update(st, 0.3)).toBe(false);
+    st.calendarPage = 1;
+    expect(motion.update(st, 0.05)).toBe(true);
+    st.drawerOpen = false;
+    expect(motion.update(st, 0.01)).toBe(false);
+  });
+
   it('keeps developer resets behind GM and asks before restarting a live board', () => {
     expect(menuTab('campaign', true, true)).toBe('campaign');
     const home = targets('campaign', true).map((t) => t.id);

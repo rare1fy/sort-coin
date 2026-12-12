@@ -224,7 +224,12 @@ void main(){
   float crown=smoothstep(.48,.97,p.y-.085*p.x);
   c*=mix(.53+.47*crown,1.,mark.y);
   c*=1.-.14*smoothstep(.38,1.,p.x-.38*p.y);
-  c+=vec3(.17,.16,.12)*mark.w;
+  // As the front disc rises, a slim reflection crosses its enamel and milled rim.
+  if(mark.w>.001){
+    float rake=p.x-.38*p.y-3.5*mark.w+1.23;
+    float gloss=1.-smoothstep(.035,.29,abs(rake));
+    c+=vec3(.11,.105,.075)*mark.w+vec3(.34,.31,.21)*gloss*min(1.,mark.w*8.)*(.3+.7*mark.y);
+  }
   gl_FragColor=vec4(c,1.);
 }`;
 

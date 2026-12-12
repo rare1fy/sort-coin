@@ -1,4 +1,5 @@
-import { BoosterType, GameMode, SingleLevelFailType, type EngineSnapshot } from '../../core/types';
+import { rentTarget } from '../../core/boosters';
+import { BoosterType, GameMode, SingleLevelFailType, SlotState, type EngineSnapshot } from '../../core/types';
 import type { LayoutMetrics } from '../view2d';
 
 const Hammer = BoosterType.Hammer;
@@ -10,6 +11,18 @@ const Undo = BoosterType.Undo;
 const main = [Hammer, Shuffle, FreeMove, RentSlot, Reverse] as const;
 const calendar = [Undo, Reverse, FreeMove, Hammer, Shuffle] as const;
 export const toolsFor = (mode: GameMode) => (mode === GameMode.CalendarSingle ? calendar : main);
+
+// The lid belongs to the slot. Picking up coins or aiming a tool only
+// disables the shortcut, without swapping the model or its inscription.
+export function rentLidIndex(snap: Pick<EngineSnapshot, 'mode' | 'boosterCounts' | 'slots'>) {
+  if (snap.mode !== GameMode.MainCampaign || !(snap.boosterCounts[RentSlot] > 0)) return -1;
+  const slot = rentTarget(snap.slots);
+  return slot && (slot.state === SlotState.Locked || slot.state === SlotState.RentLocked) ? slot.index : -1;
+}
+
+export function quickRentIndex(snap: EngineSnapshot) {
+  return snap.selectedSlot === null && snap.activeBooster === BoosterType.None ? rentLidIndex(snap) : -1;
+}
 
 export const toolNames: Partial<Record<BoosterType, string>> = {
   [Hammer]: '锤碎',

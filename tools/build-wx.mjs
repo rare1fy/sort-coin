@@ -1,4 +1,4 @@
-// WeChat Mini-Game Builder (dist-wx) for 《珐琅铸币坊》
+// WeChat Mini-Game Builder (dist-wx) for 《解压币需的》
 import * as esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,7 +47,7 @@ fs.rmSync(path.join(fontOutDir, 'BrimBreezeRounded-Bold.woff2'), { force: true }
 const fontBytes = fs.statSync(fontDst).size;
 
 const adapter = fs.readFileSync(path.join(rootDir,'src/vendor/pxui/platform/minigame-adapter.js'),'utf8');
-const gameJs = `// WeChat Mini-Game Entry for 《珐琅铸币坊》
+const gameJs = `// WeChat Mini-Game Entry for 《解压币需的》
 ${adapter}
 if (typeof GameGlobal !== 'undefined' && typeof wx !== 'undefined') {
   if (!GameGlobal.canvas) GameGlobal.canvas = wx.createCanvas();
@@ -87,11 +87,11 @@ fs.writeFileSync(
   JSON.stringify(
     {
       ...project,
-      description: '珐琅铸币坊 3D 微信小游戏包',
+      description: '解压币需的 3D 微信小游戏包',
       compileType: 'game',
       libVersion: project.libVersion || '3.4.0',
       appid: process.env.WX_APPID || project.appid || 'touristappid',
-      projectname: 'pocket-sort-enamel',
+      projectname: '解压币需的',
       setting: {
         urlCheck: false,
         ...project.setting,
