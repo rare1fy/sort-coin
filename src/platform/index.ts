@@ -39,11 +39,7 @@ export interface Platform {
 export function makeCanvas(w: number, h: number): any {
   let c: any;
   const mini =
-    typeof tt !== 'undefined' && tt?.createCanvas
-      ? tt
-      : typeof wx !== 'undefined' && wx?.createCanvas
-        ? wx
-        : null;
+    typeof tt !== 'undefined' && tt?.createCanvas ? tt : typeof wx !== 'undefined' && wx?.createCanvas ? wx : null;
   if (mini && G.canvas) c = mini.createCanvas();
   else if (typeof document !== 'undefined' && document.createElement) c = document.createElement('canvas');
   else if (typeof OffscreenCanvas !== 'undefined') c = new OffscreenCanvas(w, h);
@@ -155,8 +151,18 @@ export function initPlatform(): Platform {
     safeArea: () => {
       if (cachedSafe) return cachedSafe;
       const sa = raw.safeArea();
+      // The mini-game capsule extends below the status bar on some phones.
+      let capsuleBottom = 0;
+      if (mini?.getMenuButtonBoundingClientRect) {
+        try {
+          const box = mini.getMenuButtonBoundingClientRect();
+          if (box?.bottom > 0 && box.bottom < cssH * 0.25) capsuleBottom = box.bottom;
+        } catch {
+          /* retain the reported safe area */
+        }
+      }
       cachedSafe = {
-        top: sa.top || 0,
+        top: Math.max(capsuleBottom, sa.top || 0),
         bottom: sa.bottom || 0,
         left: sa.left || 0,
         right: sa.right || 0,

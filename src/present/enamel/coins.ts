@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { CoinType } from '../../core/types';
-import { makeCanvas } from '../../platform';
+import { HAS_DOM, makeCanvas } from '../../platform';
 import { BARREL_HALF_DEPTH, COIN_PROFILE, COIN_TILT, PITCH, type Point3 } from './layout';
 import { windowLight } from './surface';
 
@@ -28,7 +28,7 @@ const pigments = colors.map((hex) =>
 const slate = new T.Color(0.19, 0.28, 0.37);
 const poolSize = 320;
 const side = 8;
-const tile = 256;
+const tile = HAS_DOM ? 256 : 128;
 
 export function giltText(
   ctx: CanvasRenderingContext2D,
@@ -74,32 +74,36 @@ function disc() {
   const geo = new T.BufferGeometry();
   const pos: number[] = [],
     normals: number[] = [],
-    types: number[] = [],
     indices: number[] = [];
-  const segments = 96;
+  const segments = HAS_DOM ? 96 : 40;
+  // At phone scale the narrowest rings fall on the same pixel. Keep both
+  // normal discontinuities at the gold rim and the full rotating reverse.
+  const rings = HAS_DOM ? COIN_PROFILE : COIN_PROFILE.filter((_, i) => i !== 1 && i !== 3 && i !== 4);
   let ring = 0;
+  let prevFinish = -1;
   for (const s of [-1, 1]) {
-    for (const [radius, z, angle, finish] of s < 0 ? COIN_PROFILE : [...COIN_PROFILE].reverse()) {
+    for (const [radius, z, angle, finish] of s < 0 ? rings : [...rings].reverse()) {
       for (let j = 0; j < segments; j++) {
         const a = (j / segments) * Math.PI * 2,
           c = Math.cos(a),
           t = Math.sin(a);
         pos.push(radius * c, radius * t, (z + BARREL_HALF_DEPTH) * s);
-        normals.push(Math.sin(angle) * c, Math.sin(angle) * t, Math.cos(angle) * s);
-        types.push(finish);
-        if (ring > 0) {
+        normals.push(Math.sin(angle) * c, Math.sin(angle) * t, Math.cos(angle) * s, finish);
+        if (ring > 0 && finish + prevFinish !== 1) {
           const u = ring * segments + j,
             b = ring * segments + ((j + 1) % segments);
-          indices.push(u - segments, b - segments, u, b - segments, b, u);
+          if (ring !== 1) indices.push(u - segments, b - segments, u);
+          if (radius !== 0) indices.push(b - segments, b, u);
         }
       }
       ring++;
+      prevFinish = finish;
     }
   }
   geo.setIndex(indices);
   geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new T.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('finish', new T.Float32BufferAttribute(types, 1));
+  // Position, normal+finish, stamp, colour, and a matrix fit WebGL1's 8 slots.
+  geo.setAttribute('normalFinish', new T.Float32BufferAttribute(normals, 4));
   geo.setAttribute(
     'stamp',
     new T.InstancedBufferAttribute(new Float32Array(poolSize * 4), 4).setUsage(T.DynamicDrawUsage),
@@ -110,16 +114,16 @@ function disc() {
 const vertexShader = `
 varying vec3 clipPos;
 attribute vec4 stamp;
-attribute float finish;
+attribute vec4 normalFinish;
 varying vec3 p,n,paint,eye;
 varying vec4 mark;
 varying float metal;
 void main(){
   p=position;
-  n=normalMatrix*mat3(instanceMatrix)*normal;
+  n=normalMatrix*mat3(instanceMatrix)*normalFinish.xyz;
   paint=instanceColor;
   mark=stamp;
-  metal=finish;
+  metal=normalFinish.w;
   vec4 mv=modelViewMatrix*instanceMatrix*vec4(position,1.);
   eye=-mv.xyz;
   gl_Position=projectionMatrix*mv;

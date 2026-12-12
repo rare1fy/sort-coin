@@ -5,6 +5,9 @@ import { tray, lid, plunger } from './model';
 import { Lid, glassShell } from './ornaments';
 import { grainMap, material, felt, glassMaterial } from './surface';
 import { CoinBatch, giltText } from './coins';
+import { Sparks } from './sparks';
+import { Hardware } from './hardware';
+import { toolSeat, type GoalSeat } from './rack';
 
 function flatLayer(map: T.Texture) {
   const m = new T.Mesh(
@@ -28,7 +31,7 @@ export class EnamelTable {
   private camera = new T.PerspectiveCamera(45, 1, 3, 36);
   private grain = grainMap();
   private floor = felt(this.grain);
-  private decal = new T.CanvasTexture(makeCanvas(1536, 512));
+  private decal = new T.CanvasTexture(HAS_DOM ? makeCanvas(1536, 512) : makeCanvas(768, 256));
   private shadow = new T.CanvasTexture(makeCanvas(2, 2));
   private finish = material(this.grain, this.decal, this.shadow);
   private covers = {
@@ -37,13 +40,14 @@ export class EnamelTable {
     [Lid.Hourglass]: lid(Lid.Hourglass),
     [Lid.Star]: lid(Lid.Star),
   };
+  private locks = new T.InstancedMesh(this.covers[Lid.Lock], this.finish, 15);
   private glass = glassShell();
   private crystal = glassMaterial();
   private lids = Array.from({ length: 15 }, () => {
     const wood = new T.Mesh(this.covers[Lid.Lock], this.finish);
     const shell = new T.Mesh(this.glass, this.crystal);
     wood.add(shell);
-    return { wood, shell, kind: Lid.Lock as Lid };
+    return { wood, shell, kind: Lid.Lock as Lid, instanced: false };
   });
   private base = new T.Mesh(plunger(false), this.finish);
   private cap = new T.Mesh(plunger(true), this.finish);
@@ -54,6 +58,18 @@ export class EnamelTable {
   private L!: EnamelLayout;
   private board = new T.Group();
   readonly batch: CoinBatch;
+  readonly hardware: Hardware;
+  readonly sparks = new Sparks();
+  get paintHud() {
+    return this.uploadHud;
+  }
+  private hudKey = '';
+  private shadeKey = '';
+  private uploadHud = true;
+  private uploadShade = true;
+  get paintShade() {
+    return this.uploadShade;
+  }
   readonly ctx: CanvasRenderingContext2D = this.hud.image.getContext('2d');
   readonly shade: CanvasRenderingContext2D = this.shadow.image.getContext('2d');
   invalidated = true;
@@ -84,9 +100,14 @@ export class EnamelTable {
     this.renderer.autoClear = false;
     const cloth = new T.Mesh(new T.PlaneGeometry(2, 2), this.floor);
     cloth.frustumCulled = false;
-    cloth.renderOrder = -2;
+    // Depth-reject concealed felt pixels beneath the board and keys.
+    cloth.renderOrder = 5;
     this.scene.add(cloth, this.board, this.cap, this.base);
-    this.board.add(new T.Mesh(tray(), this.finish), ...this.lids.map((l) => l.wood));
+    // Closed locks are the most common cover. Share their draw call while
+    // keeping the individual hinge matrices and hit-state for every well.
+    this.locks.frustumCulled = false;
+    this.locks.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    this.board.add(new T.Mesh(tray(), this.finish), this.locks, ...this.lids.map((l) => l.wood));
     this.camera.position.set(0, -DISTANCE * sin, DISTANCE * cos);
     this.camera.rotation.x = PITCH;
     const derivatives = this.renderer.capabilities.isWebGL2 || !!gl.getExtension('OES_standard_derivatives');
@@ -96,21 +117,27 @@ export class EnamelTable {
       shader.defines.PIXEL_FOOTPRINT = derivatives ? 1 : 0;
     }
     this.board.add(this.batch.mesh);
+    this.hardware = new Hardware(this.crystal, this.batch);
+    this.scene.add(this.hardware.group);
     for (const tex of [this.shadow, this.hud, this.decal]) {
       tex.generateMipmaps = false;
       tex.minFilter = T.LinearFilter;
     }
-    this.overlay.add(flatLayer(this.hud));
+    this.overlay.add(flatLayer(this.hud), this.sparks.mesh);
     if (HAS_DOM) {
       document.fonts.load('900 24px MintRounded').then(() => {
         this.batch.clearFontCache();
         this.label = '';
         this.invalidated = true;
       });
-      canvas.addEventListener('webglcontextrestored', () => {
-        this.invalidated = true;
-      });
     }
+    const wake = () => {
+      this.invalidated = true;
+    };
+    canvas.addEventListener('webglcontextrestored', wake);
+    if (HAS_DOM) document.addEventListener('visibilitychange', wake);
+    else if (typeof wx !== 'undefined') wx.onShow?.(wake);
+    else if (typeof tt !== 'undefined') tt.onShow?.(wake);
   }
 
   resize(L: EnamelLayout, dpr: number) {
@@ -119,13 +146,13 @@ export class EnamelTable {
     // Three floors fractional backing sizes by default. Round once for
     // both layers so that a HUD texel always maps to one physical pixel.
     this.renderer.setSize(Math.round(L.W * dpr), Math.round(L.H * dpr), false);
+    const shadeScale = Math.min(HAS_DOM ? 2 : 1, dpr);
     for (const tex of [this.hud, this.shadow]) {
       tex.dispose();
-      const ratio = tex === this.hud ? dpr : Math.min(2, dpr);
+      const ratio = tex === this.hud ? dpr : shadeScale;
       tex.image.width = Math.round(L.W * ratio);
       tex.image.height = Math.round(L.H * ratio);
     }
-    const shadeScale = Math.min(2, dpr);
     this.shade.setTransform(shadeScale, 0, 0, shadeScale, 0, 0);
     const cam = this.camera;
     cam.aspect = L.W / L.H;
@@ -145,7 +172,8 @@ export class EnamelTable {
   private drawLabel(text: string) {
     this.label = text;
     const c: CanvasRenderingContext2D = this.decal.image.getContext('2d');
-    c.setTransform(2, 0, 0, 2, 0, 0);
+    const scale = this.decal.image.width / 768;
+    c.setTransform(scale, 0, 0, scale, 0, 0);
     c.clearRect(0, 0, 768, 256);
     if (text === '发币') {
       for (const [x, y, angle] of [
@@ -184,14 +212,25 @@ export class EnamelTable {
     this.decal.needsUpdate = true;
   }
 
-  begin(button: string, press: number, shakeX: number, shakeY: number) {
+  begin(button: string, press: number, shakeX: number, shakeY: number, hudKey: string, shadeKey: string) {
+    this.uploadHud = this.invalidated || !hudKey || this.hudKey !== hudKey;
+    this.uploadShade = this.invalidated || !shadeKey || this.shadeKey !== shadeKey;
+    this.hudKey = hudKey;
+    this.shadeKey = shadeKey;
     this.invalidated = false;
     const L = this.L;
-    this.ctx.clearRect(0, 0, this.hud.image.width, this.hud.image.height);
-    this.shade.clearRect(0, 0, L.W, L.H);
+    if (this.uploadHud) this.ctx.clearRect(0, 0, L.W, L.H);
+    if (this.uploadShade) this.shade.clearRect(0, 0, L.W, L.H);
+    this.hardware.begin(L, this.uploadHud);
+    this.sparks.begin(L.W, L.H);
+    this.floor.uniforms.rack.value.w = 0;
     this.batch.begin();
     this.board.position.set(shakeX / L.scale, -shakeY / L.scale, 0);
-    for (const lid of this.lids) lid.wood.visible = false;
+    this.locks.count = 0;
+    for (const lid of this.lids) {
+      lid.wood.visible = false;
+      lid.instanced = false;
+    }
     this.base.visible = this.cap.visible = !!button;
     this.floor.uniforms.button.value.set(L.dealCx, L.dealCy, L.dealW / 3, button ? 1 : 0);
     this.cap.position.copy(this.base.position);
@@ -200,9 +239,17 @@ export class EnamelTable {
     if (this.label !== button && button) this.drawLabel(button);
   }
 
+  goals(g: GoalSeat, zoom: number) {
+    const L = this.L,
+      pos = toolSeat(L, 3, 0, 0);
+    this.floor.uniforms.rack.value.set(L.W / 2, pos.y, pos.x - L.W / 2, pos.s);
+    this.floor.uniforms.plaque.value.set(L.W / 2, g.y, g.size * zoom, g.width);
+    this.hardware.goals(g, zoom);
+  }
+
   visibleLid(i: number) {
     const lid = this.lids[i];
-    return lid?.wood.visible ? lid.kind : null;
+    return lid?.wood.visible || lid?.instanced ? lid.kind : null;
   }
 
   cover(i: number, kind: Lid, shake = 0, u = 0) {
@@ -214,16 +261,24 @@ export class EnamelTable {
     m.position.set(slotX(i) + shake / this.L.scale, slotY(i) + u * 0.75, 1.12 * u);
     m.rotation.x = u * 1.15;
     m.scale.setScalar(1 - u * u);
+    this.lids[i].instanced = kind === Lid.Lock;
+    if (kind === Lid.Lock) {
+      m.visible = false;
+      m.updateMatrix();
+      this.locks.setMatrixAt(this.locks.count++, m.matrix);
+    }
   }
 
   draw() {
     const r = this.renderer;
     r.clear();
-    this.shadow.needsUpdate = true;
+    if (this.uploadShade) this.shadow.needsUpdate = true;
+    this.locks.visible = this.locks.count > 0;
+    if (this.locks.visible) this.locks.instanceMatrix.needsUpdate = true;
     this.batch.flush();
     // The tray, lining, lids and all coins share one depth buffer.
     r.render(this.scene, this.camera);
-    this.hud.needsUpdate = true;
+    if (this.uploadHud) this.hud.needsUpdate = true;
     r.render(this.overlay, this.camera);
   }
 }

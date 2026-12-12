@@ -24,11 +24,42 @@ export interface EnamelLayout extends LayoutMetrics {
   centerY: number;
 }
 
-// Keep fine ridges legible on 1× screens and match dense phone screens up
-// to a fixed pixel budget for the multisampled table and full-size HUD.
+// Keep the browser's zoom headroom. Bound both tile memory and resolve
+// bandwidth on the multisampled mini-game canvas, including tablets.
 export function renderScale(w: number, h: number, deviceScale: number, web = false) {
-  const budget = web ? 6_400_000 : 3_700_000;
-  return Math.min(web ? 4 : 3, Math.max(2, deviceScale), Math.sqrt(budget / (w * h)));
+  const budget = web ? 6_400_000 : 1_400_000;
+  return Math.min(web ? 4 : 2, Math.max(web ? 2 : 1.5, deviceScale), Math.sqrt(budget / (w * h)));
+}
+
+// Observe consecutive animation frames only. Move to the lighter buffer
+// once between actions, never during a flight or an idle timer tick.
+export class MiniResolution {
+  private frames = 0;
+  private slow = 0;
+  private pending = false;
+  private previous = false;
+  reduced = false;
+
+  observe(active: boolean, seconds: number) {
+    if (this.reduced) return false;
+    if (!active && this.pending) {
+      this.reduced = true;
+      return true;
+    }
+    if (active && this.previous && !this.pending) {
+      if (seconds > 0.029) this.slow++;
+      if (++this.frames >= 36) {
+        this.pending = this.slow >= 24;
+        this.frames = this.slow = 0;
+      }
+    }
+    this.previous = active;
+    return false;
+  }
+
+  limit(dpr: number, w: number, h: number) {
+    return this.reduced ? Math.min(dpr, 1.5, Math.sqrt(850000 / (w * h))) : dpr;
+  }
 }
 
 export function layoutFor(W: number, H: number, safe: SafeArea): EnamelLayout {

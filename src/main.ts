@@ -3,10 +3,12 @@ import { MintAudio } from './audio/sfx';
 import { CALENDAR_LEVELS } from './core/data/calendarLevels';
 import { GAME_CONFIG } from './core/data/configData';
 import { PocketSortEngine, type SerializedProgress } from './core/engine';
-import { isCoinAllowedInSlot, isSlotActive } from './core/hintAndStuck';
+import { boosterBlock, boosterPrice, validBoosterTarget, validMoveSpace } from './core/boosters';
+import { isCoinAllowedInSlot } from './core/hintAndStuck';
 import {
   BoosterType,
-  COINS_PER_SLOT_CAPACITY,
+  SlotState,
+  type EngineSnapshot,
   GameMode,
   WinStreakRewardType,
   type GameEvent,
@@ -100,23 +102,31 @@ function bootstrap(): void {
   let idleTime = 0;
   let dealPointerDown = false;
   let dealKeyDown = false;
+  let purchase: BoosterType = BoosterType.None;
+  let current: EngineSnapshot;
+  let lease: EngineSnapshot['slots'][number] | undefined;
+  let lastTool = BoosterType.None,
+    lastUse = -Infinity;
+  let pointer: number | null = null;
 
   const showToast = (text: string, subText?: string, color = '#ffe878', dur = 2.0) => {
     toast = { text, subText, color, alpha: 1, yOff: 0, age: 0, timer: 0, dur };
   };
 
-  const computeValidTargets = (): Set<number> => {
+  const computeValidTargets = (snap: EngineSnapshot): Set<number> => {
     const out = new Set<number>();
-    const snap = engine.getSnapshot();
-    if (snap.selectedSlot === null || !snap.selectedRange) return out;
+    if (snap.selectedSlot === null || !snap.selectedRange) {
+      if (snap.activeBooster !== BoosterType.None)
+        for (const s of snap.slots) if (validBoosterTarget(snap.activeBooster, s, snap.slots)) out.add(s.index);
+      return out;
+    }
     const srcSlot = snap.slots[snap.selectedSlot];
     const srcCoin = srcSlot?.coins[snap.selectedRange.end];
     if (!srcCoin) return out;
     const isFreeMove = snap.activeBooster === BoosterType.FreeMove;
 
     for (const s of snap.slots) {
-      if (s.index === snap.selectedSlot || !isSlotActive(s)) continue;
-      if (s.coins.length >= COINS_PER_SLOT_CAPACITY) continue;
+      if (!validMoveSpace(srcSlot, snap.selectedRange, s, isFreeMove)) continue;
       if (isFreeMove) {
         out.add(s.index);
       } else if (isCoinAllowedInSlot(s, srcCoin.type, srcCoin.tier) && engine.isTargetSlotSuitable(s, srcCoin)) {
@@ -158,7 +168,12 @@ function bootstrap(): void {
       } else if (ev.type === 'slot_unlocked') {
         audio.playSlotUnlock();
         plat.vibrate('medium');
-        showToast(`开启第 ${ev.slotIndex + 1} 号槽!`, ev.auto ? '随关卡自动免费开启' : '新槽位已就绪', '#72ff9e', 1.8);
+        showToast(
+          `开启第 ${ev.slotIndex + 1} 号槽!`,
+          ev.auto ? '随关卡自动免费开启' : '新槽位已就绪',
+          '#72ff9e',
+          1.8,
+        );
       } else if (ev.type === 'level_up') {
         audio.playVictory();
         plat.vibrate('heavy');
@@ -191,6 +206,8 @@ function bootstrap(): void {
           [BoosterType.RentSlot]: 'rent',
         };
         audio.playBooster(map[ev.booster] ?? 'shuffle');
+        lastTool = ev.booster;
+        lastUse = plat.now();
         plat.vibrate('medium');
       } else if (ev.type === 'calendar_win') {
         audio.playVictory();
@@ -200,6 +217,16 @@ function bootstrap(): void {
         plat.vibrate('heavy');
       } else if (ev.type === 'mistake') {
         audio.playError();
+        if (engine.activeBooster !== BoosterType.None) {
+          const reasons: Record<string, string> = {
+            hidden_uncovered: '隐藏币还不能移动',
+            group_no_space: '目标槽放不下整组硬币',
+            cage_deadlock: '牢笼和钥匙不能放在同一槽',
+            full: '这个槽已满',
+            reverse_uniform: '只能反转不同币值的组合',
+          };
+          showToast(reasons[ev.reason] ?? '请点选亮起的币槽', undefined, '#ffd085', 1.2);
+        }
         plat.vibrate('light');
       } else if (ev.type === 'checkpoint_simplified') {
         showToast('检查点自动减压!', `连续失败触发智能清障（${ev.simplifiedSlots.length} 槽减轻）`, '#72ff9e', 2.4);
@@ -207,18 +234,50 @@ function bootstrap(): void {
     }
   };
 
-  const syncAll = () => {
-    const events = engine.drainEvents();
-    const snap = engine.getSnapshot();
+  const syncAll = (events = engine.drainEvents()) => {
+    current = engine.getSnapshot();
+    lease = current.slots.find((s) => s.state === SlotState.RentOpened);
     handleEngineEvents(events);
-    view.setValidTargetSlots(computeValidTargets());
-    view.sync(snap, events);
-    if (events.length > 0) {
+    view.setValidTargetSlots(computeValidTargets(current));
+    view.sync(current, events);
+    if (events.length > 0 || current.activeBooster !== BoosterType.None || activeHint) {
       idleTime = 0;
       activeHint = null;
       view.setHintSlots(null);
-      persist();
+      if (events.some((e) => e.type !== 'select' && e.type !== 'deselect' && e.type !== 'mistake')) persist();
     }
+  };
+
+  const useTool = (type: BoosterType, confirmed = false) => {
+    if (type !== BoosterType.None && type !== engine.activeBooster) {
+      // Ignore overlapping taps on an immediate action while it rebounds.
+      if (type === lastTool && plat.now() - lastUse < 280) return;
+      view.pushTool(type);
+      const reason = boosterBlock(current, type);
+      const empty = (current.boosterCounts[type] ?? 0) <= 0;
+      if ((reason || empty) && engine.activeBooster !== BoosterType.None) {
+        engine.activateBooster(BoosterType.None);
+        syncAll();
+      }
+      if (reason) {
+        showToast(reason, undefined, '#ffd085', 1.45);
+        return;
+      }
+      if (empty) {
+        const cost = boosterPrice(type);
+        if (current.gold < cost) {
+          showToast('金币不足，需要 ' + cost + ' 金币', undefined, '#ffd085', 1.45);
+          return;
+        }
+        if (!confirmed) {
+          purchase = type;
+          return;
+        }
+      }
+    }
+    toast = null;
+    engine.activateBooster(type);
+    syncAll();
   };
 
   // Initial sync
@@ -234,10 +293,20 @@ function bootstrap(): void {
   // Pointer routing (supports tactile plunger press-down & spring release!)
   plat.onPointer((type, pt) => {
     if (type === 'up' || type === 'cancel') {
+      if (pointer !== pt.id) return;
+      pointer = null;
       if (dealPointerDown) {
         dealPointerDown = false;
         view.setDealHeld(false);
-        if (type === 'up' && !showTitle && !drawerOpen && engine.mode === GameMode.MainCampaign && !engine.isNoMoreMoves) {
+        if (
+          type === 'up' &&
+          !showTitle &&
+          !drawerOpen &&
+          !purchase &&
+          engine.mode === GameMode.MainCampaign &&
+          !engine.isNoMoreMoves &&
+          view.pickBoard(pt.x, pt.y, current, false)?.kind === 'deal_button'
+        ) {
           view.pressDealButton();
           engine.deal();
           syncAll();
@@ -245,12 +314,21 @@ function bootstrap(): void {
       }
       return;
     }
-    if (type !== 'down') return;
-
+    if (type !== 'down' || pointer !== null || dealKeyDown) return;
+    pointer = pt.id;
     audio.unlock();
     idleTime = 0;
 
     const hit = view.hitTest(pt.x, pt.y);
+    if (purchase) {
+      const buy = purchase;
+      if (hit?.id === 'buy_tool' && hit.payload === buy) {
+        purchase = BoosterType.None;
+        useTool(buy, true);
+      } else if (hit?.id === 'cancel_tool') purchase = BoosterType.None;
+      return;
+    }
+    if (hit?.id === 'buy_tool' || hit?.id === 'cancel_tool') return;
     if (hit) {
       if (hit.id !== 'drawer_noop') audio.playButton();
       switch (hit.id) {
@@ -308,7 +386,12 @@ function bootstrap(): void {
           showTitle = false;
           engine.startMainCampaign(engine.campaignId, hit.payload);
           syncAll();
-          showToast(`Stage ${hit.payload + 1}`, `第 ${engine.playerLevel} 关 · T${engine.firstOpenedTier}~T${engine.lastOpenedTier}`, '#ffe278', 1.8);
+          showToast(
+            `Stage ${hit.payload + 1}`,
+            `第 ${engine.playerLevel} 关 · T${engine.firstOpenedTier}~T${engine.lastOpenedTier}`,
+            '#ffe278',
+            1.8,
+          );
           return;
         case 'pick_calendar':
           drawerOpen = false;
@@ -321,10 +404,13 @@ function bootstrap(): void {
           syncAll();
           return;
         case 'booster':
-          engine.activateBooster(hit.payload as BoosterType);
-          syncAll();
+          useTool(hit.payload as BoosterType);
           return;
         case 'btn_hint': {
+          if (engine.activeBooster !== BoosterType.None) {
+            showToast('请点选亮起的币槽，或再次点道具取消');
+            return;
+          }
           const h = engine.getHint();
           activeHint = h.kind === 'none' ? null : h;
           view.setHintSlots(h.kind === 'move' ? [h.sourceSlot, h.targetSlot] : null);
@@ -365,7 +451,7 @@ function bootstrap(): void {
     if (engine.mode === GameMode.MainCampaign && engine.isNoMoreMoves) return;
     if (engine.mode === GameMode.CalendarSingle && engine.calendarStatus !== 'playing') return;
 
-    const snap = engine.getSnapshot();
+    const snap = current;
     const preferCoinPick = engine.activeBooster === BoosterType.FreeMove;
     const picked = view.pickBoard(pt.x, pt.y, snap, preferCoinPick);
     if (!picked) {
@@ -377,14 +463,16 @@ function bootstrap(): void {
     }
 
     if (picked.kind === 'deal_button') {
+      if (engine.activeBooster !== BoosterType.None) {
+        useTool(BoosterType.None);
+        return;
+      }
       dealPointerDown = true;
       view.setDealHeld(true);
       audio.playDealPress();
       plat.vibrate('light');
     } else if (picked.isQuickRent) {
-      engine.activateBooster(BoosterType.RentSlot);
-      engine.tapSlot(picked.slotIndex);
-      syncAll();
+      useTool(BoosterType.RentSlot);
     } else {
       engine.tapSlot(picked.slotIndex, picked.coinIdx);
       syncAll();
@@ -394,8 +482,20 @@ function bootstrap(): void {
   // Keyboard shortcuts on desktop (Space holds plunger down, releases to deal!)
   plat.onKey((type, code) => {
     if (showTitle) return;
+    if (purchase) {
+      if (type === 'down' && code === 'Escape') purchase = BoosterType.None;
+      return;
+    }
     if (code === 'Space') {
-      if (type === 'down' && !dealKeyDown && !drawerOpen && engine.mode === GameMode.MainCampaign) {
+      if (
+        type === 'down' &&
+        !dealKeyDown &&
+        !drawerOpen &&
+        pointer === null &&
+        engine.mode === GameMode.MainCampaign &&
+        !engine.isNoMoreMoves &&
+        engine.activeBooster === BoosterType.None
+      ) {
         audio.unlock();
         dealKeyDown = true;
         view.setDealHeld(true);
@@ -413,13 +513,12 @@ function bootstrap(): void {
     }
     if (type !== 'down') return;
     audio.unlock();
-    if (code === 'KeyH' && !drawerOpen) {
+    if (code === 'KeyH' && !drawerOpen && engine.activeBooster === BoosterType.None) {
       const h = engine.getHint();
       activeHint = h.kind === 'none' ? null : h;
       view.setHintSlots(h.kind === 'move' ? [h.sourceSlot, h.targetSlot] : null);
     } else if (code === 'KeyZ' && !drawerOpen && engine.mode === GameMode.CalendarSingle) {
-      engine.activateBooster(BoosterType.Undo);
-      syncAll();
+      useTool(BoosterType.Undo);
     } else if (code === 'KeyR' && !drawerOpen) {
       engine.restartFromCheckpoint();
       syncAll();
@@ -440,6 +539,7 @@ function bootstrap(): void {
       showTitle,
       drawerOpen,
       drawerTab,
+      purchase,
       snap: engine.getSnapshot(),
       activeHint,
     }),
@@ -497,9 +597,19 @@ function bootstrap(): void {
     },
   };
 
+  const resume = () => {
+    pointer = null;
+    dealPointerDown = dealKeyDown = false;
+    view.setDealHeld(false, true);
+    prevTime = plat.now();
+  };
+
   // Main render loop
   let prevTime = plat.now();
   let clock = 0;
+  if (typeof wx !== 'undefined') wx.onShow?.(resume);
+  else if (typeof tt !== 'undefined') tt.onShow?.(resume);
+  else if (HAS_DOM) window.addEventListener('blur', resume);
 
   const frame = (now: number) => {
     plat.raf(frame);
@@ -507,22 +617,30 @@ function bootstrap(): void {
     prevTime = now;
     clock += dt;
 
-    if (!showTitle && !drawerOpen) {
+    if (!showTitle && !drawerOpen && !purchase) {
       engine.tick(dt);
       const tickEvs = engine.drainEvents();
-      if (tickEvs.length > 0) {
-        handleEngineEvents(tickEvs);
-        view.sync(engine.getSnapshot(), tickEvs);
-      }
+      // Slots are shared with the engine. Refresh derived goals, target
+      // masks and inventory only on mutations, including a silent expiry.
+      if (tickEvs.length || (lease && lease.state !== SlotState.RentOpened)) syncAll(tickEvs);
+      else current.timeLeft = engine.timeLeft;
 
       // Idle auto-hint (exact MoveHintConfig IdleDelaySecondsByLevel)
       const hintCfg = GAME_CONFIG.moveHint;
-      if (hintCfg.enabled && !activeHint && engine.selectedSlot === null && engine.activeBooster === BoosterType.None) {
+      if (
+        !current.isNoMoreMoves &&
+        (current.mode !== GameMode.CalendarSingle || current.calendarStatus === 'playing') &&
+        hintCfg.enabled &&
+        !activeHint &&
+        engine.selectedSlot === null &&
+        engine.activeBooster === BoosterType.None
+      ) {
         const idx = Math.max(0, Math.min(hintCfg.idleDelaySecondsByLevel.length - 1, engine.playerLevel - 1));
         const delay = hintCfg.idleDelaySecondsByLevel[idx] ?? 6;
         idleTime += dt;
         if (idleTime >= delay && engine.playerLevel <= hintCfg.idleDelaySecondsByLevel.length) {
           const h = engine.getHint();
+          idleTime = 0;
           if (h.kind !== 'none') {
             activeHint = h;
             view.setHintSlots(h.kind === 'move' ? [h.sourceSlot, h.targetSlot] : null);
@@ -543,7 +661,7 @@ function bootstrap(): void {
       }
     }
 
-    const snap = engine.getSnapshot();
+    const snap = current;
     const modalOpen =
       (snap.mode === GameMode.CalendarSingle && snap.calendarStatus !== 'playing') ||
       (snap.mode === GameMode.MainCampaign && snap.isNoMoreMoves);
@@ -558,6 +676,7 @@ function bootstrap(): void {
       calendarPage,
       completedCalendars: engine.completedCalendars,
       activeHint,
+      purchase,
       toast,
       clock,
     });

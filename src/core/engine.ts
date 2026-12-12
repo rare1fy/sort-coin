@@ -9,6 +9,18 @@
 import { CALENDAR_LEVELS, type RawCalendarLevel } from './data/calendarLevels';
 import { GAME_CONFIG } from './data/configData';
 import {
+  boosterBlock,
+  boosterPackSize,
+  boosterPrice,
+  contiguousBlock,
+  freeMoveRange,
+  moveSpaceIssue,
+  movesAsGroup,
+  rentTarget,
+  reverseStart,
+  validBoosterTarget,
+} from './boosters';
+import {
   cloneSlots,
   createCheckpointSimplifierState,
   trySimplifyCheckpointBoard,
@@ -70,15 +82,6 @@ import {
   type WinStreakState,
 } from './types';
 
-const MOVES_AS_GROUP_TYPES = new Set<CoinType>([
-  CoinType.Tied,
-  CoinType.Frozen,
-  CoinType.Boxed,
-  CoinType.CageKey,
-  CoinType.Puzzle,
-  CoinType.TrunkPart,
-]);
-
 const NON_SELECTABLE_EDGE_TYPES = new Set<CoinType>([
   CoinType.Frozen,
   CoinType.CageKey,
@@ -104,11 +107,8 @@ const RAINBOW_BLOCKING_TYPES = new Set<CoinType>([
   CoinType.TrunkPart,
 ]);
 
-type UndoEntry =
-  | { kind: 'stop_move'; slots: SlotModel[]; movesLeft: number }
-  | { kind: 'stop_reverse'; slots: SlotModel[]; movesLeft: number }
-  | { kind: 'chain_complete'; slots: SlotModel[] }
-  | { kind: 'chain_reveal'; slots: SlotModel[] };
+// A move and all its automatic reveals/completions are a single undo step.
+type UndoEntry = { slots: SlotModel[]; movesLeft: number };
 
 export interface SerializedProgress {
   campaignId: string;
@@ -181,6 +181,10 @@ export class PocketSortEngine {
 
   private undoStack: UndoEntry[] = [];
   private eventsQueue: GameEvent[] = [];
+
+  get canUndo(): boolean {
+    return this.undoStack.length > 0;
+  }
 
   constructor(random: IDealRandom = new LiveDealRandom()) {
     this.random = random;
@@ -315,7 +319,7 @@ export class PocketSortEngine {
     this.slots = slots;
     // Resolve any accidentally exposed top hidden coins at start
     for (let i = 0; i < this.slots.length; i++) {
-      this.resolveHiddenCoinsInSlot(i, false);
+      this.resolveHiddenCoinsInSlot(i);
     }
     return lv;
   }
@@ -341,7 +345,11 @@ export class PocketSortEngine {
 
     for (let i = 0; i < BOARD_SLOTS_COUNT; i++) {
       const sl = this.slots[i];
-      if (sl.state === SlotState.RentOpened) continue; // preserve active rented slot!
+      if (sl.state === SlotState.RentOpened) {
+        if (i >= this.openedSlotsCount) continue;
+        // Progression permanently unlocked this slot during the lease.
+        sl.rentTimeLeft = 0;
+      }
       const def = layout[i] ?? { state: SlotState.Locked, price: 600, openAtPlayerLevel: -1 };
       if (i < this.openedSlotsCount) {
         sl.state = SlotState.Opened;
@@ -368,37 +376,6 @@ export class PocketSortEngine {
   // ═══════════════════════════════════════════════════════════════════════════
   // SELECTION & MOVEMENT (`CoinsLogic` VERIFIED VERBATIM)
   // ═══════════════════════════════════════════════════════════════════════════
-
-  private findCoverAt(slot: SlotModel, coinIdx: number): CoverData | null {
-    for (const cv of slot.covers) {
-      if (coinIdx >= cv.startIndex && coinIdx < cv.startIndex + cv.coinsCount) return cv;
-    }
-    return null;
-  }
-
-  private hasCoverInRange(slot: SlotModel, start: number, end: number): boolean {
-    for (let i = start; i <= end; i++) {
-      if (isCoinCovered(slot, i)) return true;
-    }
-    return false;
-  }
-
-  private findContiguousBlock(slot: SlotModel, targetIdx: number): CoinRange {
-    const coins = slot.coins;
-    const target = coins[targetIdx];
-    let start = targetIdx;
-    let end = targetIdx;
-    const same = (a: CoinEntity, b: CoinEntity) =>
-      a.type === b.type && a.tier === b.tier && a.groupId === b.groupId;
-
-    while (start > 0 && !isCoinCovered(slot, start - 1) && same(coins[start - 1], target)) {
-      start--;
-    }
-    while (end + 1 < coins.length && !isCoinCovered(slot, end + 1) && same(coins[end + 1], target)) {
-      end++;
-    }
-    return { start, end };
-  }
 
   private isEdgeCoinCovered(slot: SlotModel): boolean {
     if (slot.coins.length === 0) return false;
@@ -435,7 +412,7 @@ export class PocketSortEngine {
   /** Unified slot tap handler (routes to active phased booster, unlock, select, or move!). */
   tapSlot(slotIndex: number, specificCoinIdx?: number): boolean {
     if (slotIndex < 0 || slotIndex >= this.slots.length) return false;
-    if (this.mode === GameMode.CalendarSingle && this.calendarStatus !== 'playing') return false;
+    if (this.mode === GameMode.CalendarSingle ? this.calendarStatus !== 'playing' : this.isNoMoreMoves) return false;
 
     const slot = this.slots[slotIndex];
 
@@ -499,7 +476,7 @@ export class PocketSortEngine {
       return false;
     }
 
-    const range = this.findContiguousBlock(slot, slot.coins.length - 1);
+    const range = contiguousBlock(slot, slot.coins.length - 1);
     this.selectedSlot = slotIndex;
     this.selectedRange = range;
     this.emit({ type: 'select', slotIndex, range });
@@ -537,44 +514,19 @@ export class PocketSortEngine {
       }
     }
 
-    // FreeMove Cage-onto-CageKey deadlock guard (runs EVEN when isSuitableCheck === false!)
-    const isFreeMove = !isSuitableCheck;
-    if (isFreeMove) {
-      const hasCageInRange = srcSlot.covers.some(
-        (cv) =>
-          cv.type === CoverType.Cage &&
-          cv.startIndex <= range.end &&
-          cv.startIndex + cv.coinsCount - 1 >= range.start,
-      );
-      const dstHasKeyOrCage =
-        dstSlot.coins.some((c) => c.type === CoinType.CageKey) ||
-        dstSlot.covers.some((cv) => cv.type === CoverType.Cage);
-      if (hasCageInRange && dstHasKeyOrCage) {
-        this.clearSelection();
-        this.emit({ type: 'mistake', slotIndex: dstIdx, reason: 'cage_deadlock' });
-        return false;
-      }
+    const issue = moveSpaceIssue(srcSlot, range, dstSlot, !isSuitableCheck);
+    if (issue) {
+      this.clearSelection();
+      this.emit({ type: 'mistake', slotIndex: dstIdx, reason: issue });
+      return false;
     }
 
     const freeSpace = COINS_PER_SLOT_CAPACITY - dstSlot.coins.length;
-    if (freeSpace <= 0) {
-      this.clearSelection();
-      this.emit({ type: 'mistake', slotIndex: dstIdx, reason: 'full' });
-      return false;
-    }
-
     const blockLen = range.end - range.start + 1;
-    const isGroup =
-      MOVES_AS_GROUP_TYPES.has(srcCoin.type) || this.hasCoverInRange(srcSlot, range.start, range.end);
-    if (isGroup && freeSpace < blockLen) {
-      this.clearSelection();
-      this.emit({ type: 'mistake', slotIndex: dstIdx, reason: 'group_no_space' });
-      return false;
-    }
+    const isGroup = movesAsGroup(srcSlot, range);
 
     // Snapshot for Undo (in SingleLevel / Calendar mode, or always when undoStack enabled)
     this.undoStack.push({
-      kind: 'stop_move',
       slots: cloneSlots(this.slots),
       movesLeft: this.movesLeft,
     });
@@ -619,7 +571,7 @@ export class PocketSortEngine {
 
     // Post-move hooks (exact order verified from `CoinsLogic`):
     // 1. Reveal Hidden coins newly exposed on source slot
-    this.resolveHiddenCoinsInSlot(srcIdx, true);
+    this.resolveHiddenCoinsInSlot(srcIdx);
     // 2. Resolve Rainbow coins bi-directionally on target slot
     this.resolveRainbowCoinsInSlot(dstIdx);
     // 3. Calendar Moves decrement (1 move per move event)
@@ -645,15 +597,11 @@ export class PocketSortEngine {
   // ═══════════════════════════════════════════════════════════════════════════
 
   /** Exact `HiddenCoinsLogic.ResolveHiddenCoins(slot)` */
-  private resolveHiddenCoinsInSlot(slotIdx: number, recordUndo: boolean): void {
+  private resolveHiddenCoinsInSlot(slotIdx: number): void {
     const slot = this.slots[slotIdx];
     if (slot.coins.length === 0 || this.isEdgeCoinCovered(slot)) return;
     const top = slot.coins[slot.coins.length - 1];
     if (top.type !== CoinType.Hidden) return;
-
-    if (recordUndo) {
-      this.undoStack.push({ kind: 'chain_reveal', slots: cloneSlots(this.slots) });
-    }
 
     const revealTier = top.tier;
     const revealedUids: number[] = [];
@@ -742,7 +690,7 @@ export class PocketSortEngine {
         const cageId = top.groupId;
         s.coins.pop();
         this.releaseCageById(cageId);
-        this.resolveHiddenCoinsInSlot(s.index, false);
+        this.resolveHiddenCoinsInSlot(s.index);
         changed = true;
       }
     }
@@ -757,7 +705,7 @@ export class PocketSortEngine {
       if (idx >= 0) {
         s.covers.splice(idx, 1);
         this.emit({ type: 'mechanic_hit', kind: 'cage', slotIndex: s.index, broken: true });
-        this.resolveHiddenCoinsInSlot(s.index, false);
+        this.resolveHiddenCoinsInSlot(s.index);
       }
     }
   }
@@ -793,7 +741,7 @@ export class PocketSortEngine {
       for (const s of this.slots) {
         const firstIdx = s.coins.findIndex((c) => c.type === CoinType.Puzzle && c.groupId === gid);
         if (firstIdx < 0 || isCoinCovered(s, firstIdx)) continue;
-        const block = this.findContiguousBlock(s, firstIdx);
+        const block = contiguousBlock(s, firstIdx);
         if (block.end - block.start + 1 === totalPieces) {
           s.coins.splice(block.start, totalPieces);
           // Shift any covers above removed puzzle block
@@ -801,7 +749,7 @@ export class PocketSortEngine {
             if (cv.startIndex > block.end) cv.startIndex -= totalPieces;
           }
           this.emit({ type: 'mechanic_hit', kind: 'puzzle', slotIndex: s.index, broken: true });
-          this.resolveHiddenCoinsInSlot(s.index, false);
+          this.resolveHiddenCoinsInSlot(s.index);
           cleared = true;
           break;
         }
@@ -888,7 +836,6 @@ export class PocketSortEngine {
     let any = false;
     for (const s of this.slots) {
       if (!this.isSlotMergeReady(s)) continue;
-      this.undoStack.push({ kind: 'chain_complete', slots: cloneSlots(this.slots) });
       const tier = s.coins[0].tier;
       const removedUids = s.coins.map((c) => c.uid);
       s.coins = [];
@@ -996,7 +943,7 @@ export class PocketSortEngine {
         const before = s.coins.length;
         s.coins = s.coins.filter((c) => !(c.type === CoinType.Default && closedSet.has(c.tier)));
         if (s.coins.length !== before) {
-          this.resolveHiddenCoinsInSlot(s.index, false);
+          this.resolveHiddenCoinsInSlot(s.index);
         }
       }
     }
@@ -1013,7 +960,7 @@ export class PocketSortEngine {
         const broken = cv.stage <= 0;
         if (broken) {
           s.covers.splice(i, 1);
-          this.resolveHiddenCoinsInSlot(s.index, false);
+          this.resolveHiddenCoinsInSlot(s.index);
         }
         this.emit({ type: 'mechanic_hit', kind: 'curtain', slotIndex: s.index, broken });
       }
@@ -1190,6 +1137,7 @@ export class PocketSortEngine {
   }
 
   private advanceToNextBoard(): void {
+    this.undoStack = [];
     const nextWin = getNextBoardWindow({
       boardIndex: this.boardIndex,
       firstOpenedTier: this.firstOpenedTier,
@@ -1226,6 +1174,7 @@ export class PocketSortEngine {
       this.emit({ type: 'mistake', slotIndex: -1, reason: 'no_space_to_deal' });
       return false;
     }
+    this.activeBooster = BoosterType.None;
     this.clearSelection();
     return this.dealInternal(false);
   }
@@ -1300,12 +1249,25 @@ export class PocketSortEngine {
     return true;
   }
 
+  /** Restoring coins must not rewind a lease or undo a permanent unlock. */
+  private restoreMainSlots(slots: SlotModel[]): void {
+    for (const saved of slots) {
+      const live = this.slots[saved.index];
+      if (live.state !== SlotState.RentOpened && saved.state !== SlotState.RentOpened) continue;
+      saved.rentTimeLeft = live.rentTimeLeft;
+      saved.state = saved.rentTimeLeft > 0 || saved.coins.length ? SlotState.RentOpened : SlotState.Locked;
+    }
+    this.slots = slots;
+    this.syncSlotStatesWithStage(this.getCurrentStage());
+  }
+
   /** Restarts current Main Campaign level from checkpoint (running `CheckpointSimplifierLogic` when losses >= 4!). */
   restartFromCheckpoint(): void {
     if (this.mode === GameMode.CalendarSingle) {
       this.startCalendarLevel(this.calendarIndex);
       return;
     }
+    this.undoStack = [];
     this.lossCount++;
     this.cleanWinsInRow = 0;
     this.dealCountOnLevel = 0;
@@ -1322,12 +1284,11 @@ export class PocketSortEngine {
       this.firstOpenedTier,
       this.simplifier,
     );
-    this.slots = simp.slots;
+    this.restoreMainSlots(simp.slots);
     if (simp.modified) {
       this.checkpointSlots = cloneSlots(simp.slots);
       this.emit({ type: 'checkpoint_simplified', simplifiedSlots: simp.simplifiedSlots });
     }
-    this.syncSlotStatesWithStage(this.getCurrentStage());
     rollNextHardDealMark(this.hardDeal, this.dealCountOnLevel, this.getCurrentStage().hardDeal, this.random);
     this.refreshStuckState();
   }
@@ -1349,31 +1310,24 @@ export class PocketSortEngine {
   // ═══════════════════════════════════════════════════════════════════════════
 
   activateBooster(type: BoosterType): boolean {
-    // Toggle off active phased booster without consuming charge
-    if (this.activeBooster === type && type !== BoosterType.None) {
-      this.activeBooster = BoosterType.None;
-      this.clearSelection();
-      return true;
-    }
-    if (type === BoosterType.None) {
+    if (this.activeBooster === type || type === BoosterType.None) {
       this.activeBooster = BoosterType.None;
       this.clearSelection();
       return true;
     }
 
-    // Buy charge automatically with gold if count === 0 and player has enough gold
-    if ((this.boosterCounts[type] ?? 0) <= 0) {
-      const econEntry = (GAME_CONFIG.economics.boosters as Record<number, { price: number; count: number }>)[type];
-      const cost = econEntry ? econEntry.price : 120;
-      if (this.gold >= cost) {
-        this.gold -= cost;
-        this.boosterCounts[type] = (this.boosterCounts[type] ?? 0) + (econEntry?.count ?? 1);
-      } else {
-        this.emit({ type: 'mistake', slotIndex: -1, reason: 'no_booster_charge' });
-        return false;
-      }
+    const blocked = boosterBlock(this, type);
+    if (blocked) {
+      this.emit({ type: 'mistake', slotIndex: -1, reason: blocked });
+      return false;
+    }
+    if (this.boosterCounts[type] <= 0 && this.gold < boosterPrice(type)) {
+      this.emit({ type: 'mistake', slotIndex: -1, reason: 'no_booster_charge' });
+      return false;
     }
 
+    this.activeBooster = BoosterType.None;
+    this.clearSelection();
     if (this.mode === GameMode.CalendarSingle && this.calendarFailType === SingleLevelFailType.Time) {
       this.calendarTimerStarted = true;
     }
@@ -1390,9 +1344,19 @@ export class PocketSortEngine {
     }
 
     // Phased boosters (Hammer, FreeMove, Reverse) wait for target tap
-    this.clearSelection();
     this.activeBooster = type;
     return true;
+  }
+
+  /** Buy only when a valid action commits. Aiming, retargeting and cancelling are free. */
+  private consumeBooster(type: BoosterType, slotIndex?: number): void {
+    if (this.boosterCounts[type] <= 0) {
+      this.gold -= boosterPrice(type);
+      this.boosterCounts[type] = boosterPackSize(type);
+    }
+    this.boosterCounts[type]--;
+    this.activeBooster = BoosterType.None;
+    this.emit({ type: 'booster_used', booster: type, slotIndex });
   }
 
   /** Exact `ShuffleLogic.Shuffle()` verified verbatim from `boosters_hints.txt` §1! */
@@ -1519,7 +1483,7 @@ export class PocketSortEngine {
         sl.coins.push({ uid: this.nextUid(), type: CoinType.Default, tier, groupId: 0, stage: 0, maxStage: 0 });
       }
     }
-    for (const s of activeSlots) this.resolveHiddenCoinsInSlot(s.index, false);
+    for (const s of activeSlots) this.resolveHiddenCoinsInSlot(s.index);
 
     // (d..i) Puzzle -> Tied -> Frozen -> Box -> Trunk -> Covered
     placeGroups(puzzleStacks);
@@ -1603,9 +1567,7 @@ export class PocketSortEngine {
     }
 
     this.resyncCageKeyPositions();
-    this.boosterCounts[BoosterType.Shuffle] = Math.max(0, (this.boosterCounts[BoosterType.Shuffle] ?? 1) - 1);
-    this.clearSelection();
-    this.emit({ type: 'booster_used', booster: BoosterType.Shuffle });
+    this.consumeBooster(BoosterType.Shuffle);
     this.processBoardReactions();
     return true;
   }
@@ -1613,7 +1575,7 @@ export class PocketSortEngine {
   /** Exact `HammerBoosterSystem` */
   private applyHammerToSlot(slotIndex: number): boolean {
     const slot = this.slots[slotIndex];
-    if (!isSlotActive(slot) || (slot.coins.length === 0 && slot.slotTag === null)) {
+    if (!validBoosterTarget(BoosterType.Hammer, slot)) {
       this.emit({ type: 'mistake', slotIndex, reason: 'hammer_empty' });
       return false;
     }
@@ -1625,9 +1587,7 @@ export class PocketSortEngine {
     if (slot.slotTag) slot.slotTag = null;
     for (const cid of keysToRelease) this.releaseCageById(cid);
 
-    this.boosterCounts[BoosterType.Hammer] = Math.max(0, (this.boosterCounts[BoosterType.Hammer] ?? 1) - 1);
-    this.activeBooster = BoosterType.None;
-    this.emit({ type: 'booster_used', booster: BoosterType.Hammer, slotIndex });
+    this.consumeBooster(BoosterType.Hammer, slotIndex);
     this.processBoardReactions();
     return true;
   }
@@ -1649,16 +1609,11 @@ export class PocketSortEngine {
         specificCoinIdx !== undefined && specificCoinIdx >= 0 && specificCoinIdx < slot.coins.length
           ? specificCoinIdx
           : slot.coins.length - 1;
-      const coin = slot.coins[cIdx];
-      const cover = this.findCoverAt(slot, cIdx);
-      // Bare uncovered Hidden coin CANNOT be selected even in FreeMove!
-      if (coin.type === CoinType.Hidden && !cover) {
+      const range = freeMoveRange(slot, cIdx);
+      if (!range) {
         this.emit({ type: 'mistake', slotIndex, reason: 'hidden_uncovered' });
         return false;
       }
-      const range: CoinRange = cover
-        ? { start: cover.startIndex, end: cover.startIndex + cover.coinsCount - 1 }
-        : this.findContiguousBlock(slot, cIdx);
       this.selectedSlot = slotIndex;
       this.selectedRange = range;
       this.emit({ type: 'select', slotIndex, range });
@@ -1671,11 +1626,7 @@ export class PocketSortEngine {
     }
 
     const ok = this.tryMoveBlock(this.selectedSlot, this.selectedRange!, slotIndex, false);
-    if (ok) {
-      this.boosterCounts[BoosterType.FreeMove] = Math.max(0, (this.boosterCounts[BoosterType.FreeMove] ?? 1) - 1);
-      this.activeBooster = BoosterType.None;
-      this.emit({ type: 'booster_used', booster: BoosterType.FreeMove, slotIndex });
-    }
+    if (ok) this.consumeBooster(BoosterType.FreeMove, slotIndex);
     return ok;
   }
 
@@ -1687,25 +1638,13 @@ export class PocketSortEngine {
       return false;
     }
 
-    let highestHidden = -1;
-    for (let i = slot.coins.length - 1; i >= 0; i--) {
-      if (slot.coins[i].type === CoinType.Hidden) {
-        highestHidden = i;
-        break;
-      }
-    }
-    const startIdx = highestHidden + 1;
-    const distinctTiers = new Set<number>();
-    for (let i = startIdx; i < slot.coins.length; i++) {
-      distinctTiers.add(slot.coins[i].tier);
-    }
-    if (distinctTiers.size < 2) {
+    const startIdx = reverseStart(slot);
+    if (startIdx < 0) {
       this.emit({ type: 'mistake', slotIndex, reason: 'reverse_uniform' });
       return false;
     }
 
     this.undoStack.push({
-      kind: 'stop_reverse',
       slots: cloneSlots(this.slots),
       movesLeft: this.movesLeft,
     });
@@ -1713,60 +1652,30 @@ export class PocketSortEngine {
     const tail = slot.coins.slice(startIdx).reverse();
     slot.coins.splice(startIdx, tail.length, ...tail);
 
-    this.boosterCounts[BoosterType.Reverse] = Math.max(0, (this.boosterCounts[BoosterType.Reverse] ?? 1) - 1);
-    this.activeBooster = BoosterType.None;
-    this.emit({ type: 'booster_used', booster: BoosterType.Reverse, slotIndex });
+    this.consumeBooster(BoosterType.Reverse, slotIndex);
     this.processBoardReactions();
     return true;
   }
 
-  /** Exact `UndoSystem`: pops through chain actions until hitting a stop action (Move / Reverse). */
   private executeUndoBooster(): boolean {
-    if (this.undoStack.length === 0) {
-      this.emit({ type: 'mistake', slotIndex: -1, reason: 'nothing_to_undo' });
-      return false;
-    }
-    let restored: UndoEntry | null = null;
-    while (this.undoStack.length > 0) {
-      const entry = this.undoStack.pop()!;
-      restored = entry;
-      if (entry.kind === 'stop_move' || entry.kind === 'stop_reverse') break;
-    }
+    const restored = this.undoStack.pop();
     if (!restored) return false;
-
-    this.slots = cloneSlots(restored.slots);
-    if (restored.kind === 'stop_move' || restored.kind === 'stop_reverse') {
-      this.movesLeft = restored.movesLeft;
-    }
-    this.clearSelection();
-    this.boosterCounts[BoosterType.Undo] = Math.max(0, (this.boosterCounts[BoosterType.Undo] ?? 1) - 1);
-    this.emit({ type: 'booster_used', booster: BoosterType.Undo });
+    if (this.mode === GameMode.MainCampaign) this.restoreMainSlots(restored.slots);
+    else this.slots = restored.slots;
+    this.movesLeft = restored.movesLeft;
+    this.consumeBooster(BoosterType.Undo);
     this.refreshStuckState();
     return true;
   }
 
   /** RentSlot booster: opens one locked/purchaseable slot temporarily for `RentDuration` (60s)! */
   private executeRentSlotBooster(): boolean {
-    if (this.mode !== GameMode.MainCampaign) return false;
-    // Extend existing rent slot if already rented, else open the next locked/purchaseable slot
-    const existing = this.slots.find((s) => s.state === SlotState.RentOpened);
-    if (existing) {
-      existing.rentTimeLeft += GAME_CONFIG.mechanics.rentSlot.rentDuration;
-      this.boosterCounts[BoosterType.RentSlot] = Math.max(0, (this.boosterCounts[BoosterType.RentSlot] ?? 1) - 1);
-      this.emit({ type: 'booster_used', booster: BoosterType.RentSlot, slotIndex: existing.index });
-      return true;
-    }
-    const cand = this.slots.find(
-      (s) => s.state === SlotState.Purchaseable || s.state === SlotState.Locked,
-    );
-    if (!cand) {
-      this.emit({ type: 'mistake', slotIndex: -1, reason: 'all_slots_open' });
-      return false;
-    }
+    const cand = rentTarget(this.slots);
+    if (!cand) return false;
+    const remaining = cand.state === SlotState.RentOpened ? cand.rentTimeLeft : 0;
     cand.state = SlotState.RentOpened;
-    cand.rentTimeLeft = GAME_CONFIG.mechanics.rentSlot.rentDuration;
-    this.boosterCounts[BoosterType.RentSlot] = Math.max(0, (this.boosterCounts[BoosterType.RentSlot] ?? 1) - 1);
-    this.emit({ type: 'booster_used', booster: BoosterType.RentSlot, slotIndex: cand.index });
+    cand.rentTimeLeft = remaining + GAME_CONFIG.mechanics.rentSlot.rentDuration;
+    this.consumeBooster(BoosterType.RentSlot, cand.index);
     this.refreshStuckState();
     return true;
   }
@@ -1796,6 +1705,8 @@ export class PocketSortEngine {
       ) {
         this.timeLeft = Math.max(0, this.timeLeft - dt);
         if (this.timeLeft <= 0) {
+          this.activeBooster = BoosterType.None;
+          this.clearSelection();
           this.calendarStatus = 'lost_time';
           this.emit({ type: 'calendar_fail', reason: 'time' });
         }
@@ -1808,7 +1719,10 @@ export class PocketSortEngine {
           if (s.rentTimeLeft <= 0 && s.coins.length === 0) expired = true;
         }
       }
-      if (expired) this.cleanupExpiredEmptyRentSlots();
+      if (expired) {
+        this.cleanupExpiredEmptyRentSlots();
+        this.refreshStuckState();
+      }
     }
   }
 
@@ -1855,7 +1769,7 @@ export class PocketSortEngine {
       cleanWinsInRow: this.cleanWinsInRow,
       boardFullness: getBoardFullness(this.slots),
       canDeal: this.canDeal(),
-      canUndo: this.undoStack.length > 0,
+      canUndo: this.canUndo,
       isNoMoreMoves: this.isNoMoreMoves,
       calendarIndex: this.calendarIndex,
       calendarFailType: this.calendarFailType,

@@ -10,6 +10,7 @@ import {
   project,
   unproject,
   renderScale,
+  MiniResolution,
   seatPoint,
   seat,
   slotAt,
@@ -21,16 +22,29 @@ import { COINS_PER_SLOT_CAPACITY } from '../src/core/types';
 
 describe('Enamel table projection', () => {
   it('supersamples desktop and uses the phone density within the pixel budget', () => {
-    expect(renderScale(427, 880, 1)).toBe(2);
-    expect(renderScale(375, 667, 3)).toBe(3);
-    expect(renderScale(390, 844, 3)).toBe(3);
-    expect(renderScale(412, 915, 3)).toBe(3);
-    expect(renderScale(768, 1366, 3) ** 2 * 768 * 1366).toBeCloseTo(3_700_000);
+    expect(renderScale(427, 880, 1, true)).toBe(2);
+    expect(renderScale(375, 667, 3)).toBe(2);
+    expect(renderScale(390, 844, 3)).toBe(2);
+    expect(renderScale(412, 915, 3) ** 2 * 412 * 915).toBeCloseTo(1_400_000);
+    expect(renderScale(768, 1366, 3) ** 2 * 768 * 1366).toBeCloseTo(1_400_000);
   });
 
   it('retains high resolution in a zoomed browser without raising the mini-game budget', () => {
     expect(renderScale(412, 740, 4, true)).toBe(4);
-    expect(renderScale(412, 740, 4)).toBe(3);
+    expect(renderScale(412, 740, 4)).toBe(2);
+  });
+
+  it('only downsizes after sustained slow motion, on a settled frame', () => {
+    const budget = new MiniResolution();
+    for (let i = 0; i < 100; i++) expect(budget.observe(false, 0.05)).toBe(false);
+    for (let i = 0; i < 80; i++) expect(budget.observe(true, 1 / 60)).toBe(false);
+    expect(budget.observe(false, 0.05)).toBe(false);
+    for (let i = 0; i < 72; i++) expect(budget.observe(true, 1 / 30)).toBe(false);
+    expect(budget.limit(2, 390, 844)).toBe(2);
+    expect(budget.observe(false, 1 / 60)).toBe(true);
+    expect(budget.limit(2, 390, 844)).toBe(1.5);
+    expect(budget.limit(1.25, 768, 1366) ** 2 * 768 * 1366).toBeCloseTo(850000);
+    expect(budget.observe(false, 0.05)).toBe(false);
   });
 
   it('rests on the suede without overlapping neighbouring coins or cutting through the rim', () => {

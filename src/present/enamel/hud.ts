@@ -1,11 +1,14 @@
 import type { Casino2DSpriteKey } from '../../assets/casino2dAtlas';
-import { BoosterType, GameMode, SingleLevelFailType, SlotState, type SlotModel } from '../../core/types';
+import { BoosterType, GameMode, SlotState, type SlotModel } from '../../core/types';
 import type { LayoutMetrics, Render2DState } from '../view2d';
 import { colorOf, giltText } from './coins';
+import type { EnamelTable } from './scene';
+import { goalSeat, toolNames, type Goal } from './rack';
+import { boosterPackSize, boosterPrice } from '../../core/boosters';
 import { project, unproject, slotX, slotY, LENGTH, WELL, type EnamelLayout } from './layout';
 
 type Rect = LayoutMetrics['slotRects'][number];
-type Goal = { coinTier: number; remaining: number };
+
 type Context = CanvasRenderingContext2D;
 const ink = '#103f3b',
   ivory = '#fff1d2';
@@ -236,6 +239,7 @@ export class EnamelHud {
   }
 
   header(
+    table: EnamelTable,
     L: LayoutMetrics,
     st: Render2DState,
     override: Goal[] | null,
@@ -244,58 +248,52 @@ export class EnamelHud {
     resonance: number,
     on: boolean,
   ) {
+    this.balance(L, st, gold, pop, on, false);
     const s = st.snap,
-      c = this.c;
-    const after = this.balance(L, st, gold, pop, on, false);
-    const x = L.W / 2,
-      y = (after + L.trayY) / 2;
-    const cal = s.mode === GameMode.CalendarSingle;
-    const goals = cal ? [] : (override ?? s.goals);
-    const h = Math.min(L.W * 0.125, (L.trayY - after) * 0.76);
-    const tip = (
-      {
-        [BoosterType.Hammer]: '点选要敲碎的币槽',
-        [BoosterType.Reverse]: '点选要反转的币槽',
-        [BoosterType.FreeMove]: '选择硬币，再点目标槽',
-        [BoosterType.RentSlot]: '点选要临时开启的锁槽',
-      } as Record<number, string>
-    )[s.activeBooster];
-    const items = goals.map((g) => ({
-      t: g.coinTier,
-      n: g.remaining > 0 ? '×' + g.remaining : '✓',
-      w: h * (1.14 + 0.29 * String(g.remaining).length),
-    }));
-    const total = items.reduce((sum, o) => sum + o.w, 0) + h * 0.26 * (items.length - 1);
-    const w = Math.min(L.W * 0.89, tip ? L.W * 0.68 : Math.max(h * 3.15, total + h * 1.06));
-    const sc = 1 + Math.sin(resonance * Math.PI) * 0.066;
-    c.save();
-    c.translate(x, y);
-    c.scale(sc, sc);
-    this.key(-w / 2, -h / 2, w, h, h * 0.17);
-    rect(c, -w / 2 + 3, -h / 2 + 3, w - 6, h - 6, h * 0.12);
-    c.strokeStyle = '#ca9556';
-    c.lineWidth = 0.85;
-    c.stroke();
-    for (const dir of [-1, 1]) this.sparkle(dir * (w / 2 - h * 0.225), 0, h * 0.075);
-    if (tip) this.text(tip, 0, 0, h * 0.371, ink, w - h * 0.6);
-    else if (cal) {
-      const moves = s.calendarFailType === SingleLevelFailType.Moves;
+      g = goalSeat(L, s, override);
+    const zoom = 1 + Math.sin(resonance * Math.PI) * 0.048;
+    table.goals(g, zoom);
+    const h = g.size * zoom,
+      x = L.W / 2;
+    if (g.dial === 'time' || g.dial === 'moves') {
+      const moves = g.dial === 'moves';
       const sec = Math.max(0, Math.ceil(s.timeLeft));
-      const txt = moves ? s.movesLeft + ' 步' : Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
-      this.text(txt, 0, 0, h * 0.58, (moves ? s.movesLeft <= 8 : sec <= 25) ? '#b43121' : ink);
-    } else if (!items.length) this.text('凑齐 10 枚合成', 0, 0, h * 0.33);
-    else {
-      const fit = Math.min(1, (w - h * 0.78) / total);
-      c.scale(fit, fit);
-      let cursor = -total / 2;
-      for (const item of items) {
-        this.token(item.t, cursor + h * 0.37, 0, h * 0.355);
-        this.text(item.n, cursor + (item.w + h * 0.78) / 2, 0, h * 0.505, ink, item.w - h * 0.785);
-        cursor += item.w + h * 0.26;
+      const txt = moves
+        ? Math.max(0, s.movesLeft) + ' 步'
+        : Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+      this.text(
+        txt,
+        x - 0.59 * h,
+        g.y,
+        h * 0.485,
+        (moves ? s.movesLeft <= 8 : sec <= 25) ? '#ff9874' : ivory,
+        h * 1.34,
+      );
+      this.text('清空币槽', x + 1.18 * h, g.y, h * 0.36, ivory, h * 1.63);
+    } else if (g.dial === 'empty') {
+      this.text('凑齐 10 枚合成', x, g.y, h * 0.35, ivory, h * 3.01);
+    } else {
+      for (const item of g.items) {
+        const cx = x + item.textX * h;
+        if (item.count > 0) {
+          this.text('×' + item.count, cx, g.y, 0.49 * h, ivory, 0.99 * h);
+        } else {
+          const c = this.c;
+          c.save();
+          c.translate(cx, g.y);
+          c.strokeStyle = '#8dffaf';
+          c.lineCap = c.lineJoin = 'round';
+          c.lineWidth = h * 0.092;
+          c.beginPath();
+          c.moveTo(-0.195 * h, 0.004 * h);
+          c.lineTo(-0.06 * h, 0.142 * h);
+          c.lineTo(0.203 * h, -0.157 * h);
+          c.stroke();
+          c.restore();
+        }
       }
     }
-    c.restore();
-    return y;
+    return g;
   }
 
   title(L: LayoutMetrics, st: Render2DState, alpha: number) {
@@ -329,22 +327,56 @@ export class EnamelHud {
     this.text(text, x + w / 2, y + h / 2, Math.min(h * 0.4, 15), active ? ivory : ink, w * 0.87);
   }
 
-  tool(x: number, y: number, s: number, key: Casino2DSpriteKey, count: number) {
+  inventory(x: number, y: number, s: number, count: number, muted: boolean) {
+    const price = count <= 0;
+    const text = price ? '+' : count > 99 ? '99+' : String(count);
     const c = this.c;
+    const w = s * (text.length > 2 ? 0.48 : text.length === 2 ? 0.405 : 0.338),
+      h = 0.338 * s;
+    const cx = x + s * 0.487 - w * 0.5,
+      cy = y + s * 0.323;
     c.save();
-    this.key(x, y, s, s, s * 0.23);
-    this.icon(key, x + s * 0.456, y + s * 0.424, s * 0.658, s * 0.658, 0, count > 0 ? 1 : 0.48);
-    const r = s * 0.165,
-      cx = x + s * 0.812,
-      cy = y + s * 0.815;
-    c.beginPath();
-    c.arc(cx, cy, r, 0, Math.PI * 2);
-    c.fillStyle = ink;
+    rect(c, cx - w / 2, cy - h / 2, w, h, h * 0.49);
+    c.fillStyle = muted ? '#495454' : price ? '#a83c0e' : '#073c37';
     c.fill();
-    c.strokeStyle = ivory;
-    c.lineWidth = 1.6;
+    c.strokeStyle = muted ? '#c9c5ae' : '#ffe39c';
+    c.lineWidth = Math.max(1, s * 0.023);
     c.stroke();
-    this.text(String(count), cx, cy, r * 1.48, ivory, r * 1.65);
+    this.text(text, cx, cy, s * (price ? 0.305 : 0.231), ivory, w * 0.82);
+    c.restore();
+  }
+
+  confirm(L: LayoutMetrics, type: BoosterType) {
+    const c = this.c,
+      w = Math.min(315, L.W - 38),
+      h = 166,
+      x = (L.W - w) / 2,
+      y = (L.H - h) / 2;
+    c.save();
+    c.fillStyle = 'rgba(3,27,26,.66)';
+    c.fillRect(0, 0, L.W, L.H);
+    this.hit('cancel_tool', 0, 0, L.W, L.H);
+    this.key(x, y, w, h, 20);
+    this.hit('drawer_noop', x, y, w, h);
+    const targeted = type === BoosterType.Hammer || type === BoosterType.FreeMove || type === BoosterType.Reverse;
+    this.text('补充' + toolNames[type], L.W / 2, y + 34, 22);
+    this.text(
+      boosterPrice(type) +
+        ' 金币购买 ' +
+        boosterPackSize(type) +
+        (targeted ? ' 次，选好目标后扣款' : ' 次，立即使用 1 次'),
+      L.W / 2,
+      y + 72,
+      15,
+      ink,
+      w - 32,
+    );
+    const bw = (w - 48) / 2;
+    for (let i = 0; i < 2; i++) {
+      const bx = x + 17 + i * (bw + 14);
+      this.choice(bx, y + 104, bw, 44, i ? (targeted ? '选择目标' : '购买并使用') : '取消', !!i);
+      this.hit(i ? 'buy_tool' : 'cancel_tool', bx, y + 104, bw, 44, type);
+    }
     c.restore();
   }
 

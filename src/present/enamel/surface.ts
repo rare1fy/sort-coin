@@ -72,8 +72,10 @@ export function felt(grain: T.Texture) {
       screen: { value: new T.Vector2() },
       board: { value: new T.Vector4() },
       button: { value: new T.Vector4() },
+      rack: { value: new T.Vector4() },
+      plaque: { value: new T.Vector4() },
     },
-    depthTest: false,
+    depthTest: true,
     depthWrite: false,
     vertexShader: `
     varying vec2 uv0;
@@ -86,7 +88,7 @@ export function felt(grain: T.Texture) {
       `
     varying vec2 uv0;
     uniform vec2 screen;
-    uniform vec4 board,button;
+    uniform vec4 board,button,rack,plaque;
     void main() {
       vec2 p=uv0*screen;
       vec2 q=(p-board.xy)/board.z;
@@ -111,6 +113,14 @@ export function felt(grain: T.Texture) {
       if(button.w>0.) {
         float d=box((p-button.xy)/button.z-vec2(.04,.092),vec2(1.45,.469),.33);
         col*=.22+.78*smoothstep(-.02,.23,d);
+      }
+      if (rack.w>0.) {
+        vec2 k=p-rack.xy;
+        k.x-=clamp(floor(k.x/rack.z+.5),-2.,2.)*rack.z;
+        float d=box(k/rack.w-vec2(.031,.107),vec2(.49),.216);
+        col*=.29+.71*smoothstep(-.04,.19,d);
+        float h=box((p-plaque.xy)/plaque.z-vec2(.023,.08),vec2(plaque.w*.5,.48),.24);
+        col*=.28+.72*smoothstep(-.03,.21,h);
       }
       gl_FragColor=vec4(col,1.);
     }`,
@@ -157,8 +167,12 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
     void main() {
       data=info;
       p=position;
-      n=normalize(mat3(modelMatrix)*normal);
-      vec4 w=modelMatrix*vec4(position,1.);
+      mat4 model=modelMatrix;
+      #ifdef USE_INSTANCING
+        model=modelMatrix*instanceMatrix;
+      #endif
+      n=normalize(mat3(model)*normal);
+      vec4 w=model*vec4(position,1.);
       v=cameraPosition-w.xyz;
       gl_Position=projectionMatrix*viewMatrix*w;
       clipPos=gl_Position.xyw;

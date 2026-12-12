@@ -32,7 +32,7 @@ function loop(w: number, h: number, r: number, x: number, y: number) {
 
 // One indexed mesh per moving part. Rounded contours are shared by the
 // planar cutouts and the bevel sweeps, so there's no seam around the wells.
-class Parts {
+export class Parts {
   positions: number[] = [];
   normals: number[] = [];
   info: number[] = [];

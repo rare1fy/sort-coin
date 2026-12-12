@@ -1,0 +1,68 @@
+import { BoosterType, GameMode, SingleLevelFailType, type EngineSnapshot } from '../../core/types';
+import type { LayoutMetrics } from '../view2d';
+
+const Hammer = BoosterType.Hammer;
+const Shuffle = BoosterType.Shuffle;
+const FreeMove = BoosterType.FreeMove;
+const RentSlot = BoosterType.RentSlot;
+const Reverse = BoosterType.Reverse;
+const Undo = BoosterType.Undo;
+const main = [Hammer, Shuffle, FreeMove, RentSlot, Reverse] as const;
+const calendar = [Undo, Reverse, FreeMove, Hammer, Shuffle] as const;
+export const toolsFor = (mode: GameMode) => (mode === GameMode.CalendarSingle ? calendar : main);
+
+export const toolNames: Partial<Record<BoosterType, string>> = {
+  [Hammer]: '锤碎',
+  [Shuffle]: '洗牌',
+  [FreeMove]: '自由移',
+  [RentSlot]: '租槽',
+  [Reverse]: '反转',
+  [Undo]: '撤销',
+};
+
+// Centres are in logical screen pixels. The hit region includes both ends
+// of the short key travel, so a second tap can always disarm the tool.
+export function toolSeat(L: LayoutMetrics, index: number, lift: number, press: number) {
+  const s = L.dockCardSize;
+  const gap = Math.min(13, Math.max(4, (L.W - 24 - 5 * s) / 4));
+  const x = L.W / 2 + (index - 2) * (s + gap);
+  const rise = Math.min(s * 0.105, Math.max(0, L.dockY - L.dealCy - 0.56 * L.dealH));
+  const y = L.dockY + s / 2 - lift * rise + press * s * 0.045;
+  const w = Math.min(s + gap, Math.max(s, 44));
+  return { x, y, s, hit: { x: x - w / 2, y: L.dockY - rise, w, h: s + rise + 3 } };
+}
+
+export type Goal = { coinTier: number; remaining: number };
+export type Dial = 'time' | 'moves' | 'coins' | 'empty';
+export function goalSeat(
+  L: LayoutMetrics,
+  snap: Pick<EngineSnapshot, 'mode' | 'calendarFailType' | 'goals'>,
+  override: Goal[] | null,
+) {
+  const after = L.topY + Math.min(L.W * 0.091, (L.trayY - L.topY) * 0.354);
+  const y = (after + L.trayY) / 2;
+  const goals = snap.mode === GameMode.CalendarSingle ? [] : (override ?? snap.goals);
+  const dial: Dial =
+    snap.mode === GameMode.CalendarSingle
+      ? snap.calendarFailType === SingleLevelFailType.Moves
+        ? 'moves'
+        : 'time'
+      : goals.length
+        ? 'coins'
+        : 'empty';
+  const step = 2.04;
+  const width = goals.length ? Math.max(2.88, goals.length * step + 0.62) : dial === 'empty' ? 3.8 : 4.9;
+  const size = Math.min(L.W * 0.134, (L.trayY - after) * 0.765, (L.W * 0.91) / width);
+  const items = goals.map((g, i) => {
+    const center = (i - (goals.length - 1) / 2) * step;
+    return {
+      tier: g.coinTier,
+      count: Math.max(0, g.remaining),
+      center,
+      coinX: center - 0.505,
+      textX: center + 0.443,
+    };
+  });
+  return { dial, width, size, y, items, step };
+}
+export type GoalSeat = ReturnType<typeof goalSeat>;

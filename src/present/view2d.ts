@@ -1,4 +1,6 @@
 // Shared HUD, animation and input. Retain Canvas2D for devices without WebGL.
+import { boosterBlock, boosterPrice, rentTarget } from '../core/boosters';
+import { toolSeat, toolsFor, type GoalSeat } from './enamel/rack';
 import { Lid } from './enamel/ornaments';
 import { EnamelTable } from './enamel/scene';
 import {
@@ -7,6 +9,7 @@ import {
   hitsCoin,
   layoutFor,
   renderScale,
+  MiniResolution,
   seat,
   seatPoint,
   project,
@@ -67,6 +70,7 @@ export interface Render2DState {
   completedCalendars: Set<number>;
   activeHint: MoveHintResult | null;
   toast: ToastBanner | null;
+  purchase: BoosterType;
   clock: number;
 }
 
@@ -151,6 +155,8 @@ interface DebrisCoin {
   vy: number;
   rot: number;
   vrot: number;
+  slot: number;
+  index: number;
   size: number;
   type: CoinType;
   tier: number;
@@ -375,6 +381,8 @@ export class TableView {
   private cssW = 412;
   private cssH = 915;
   private dpr = 2;
+  private miniResolution = new MiniResolution();
+  private frameSeconds = 0;
   private safe: SafeArea = { top: 0, bottom: 0, left: 0, right: 0 };
   private layout!: LayoutMetrics;
   private hits: HitRegion2D[] = [];
@@ -397,6 +405,33 @@ export class TableView {
   private goalPop = 0;
   private goalPlaqueCx = 206;
   private goalPlaqueCy = 104;
+  private rack?: GoalSeat;
+  private toolPush = new Array<number>(5).fill(0);
+  private focusMoving = false;
+  private shadeMoving = false;
+  private overlayOnCoins = false;
+  private idleUpdate = false;
+  private toolReason = new Map<BoosterType, string | null>();
+
+  pushTool(type: BoosterType) {
+    if (!this.lastSnap) return;
+    const i = toolsFor(this.lastSnap.mode).findIndex((t) => t === type);
+    if (i >= 0) this.toolPush[i] = 1;
+    this.idleUpdate = false;
+  }
+
+  private prompt(s: EngineSnapshot) {
+    switch (s.activeBooster) {
+      case BoosterType.Hammer:
+        return '点槽锤碎';
+      case BoosterType.Reverse:
+        return '点槽反转';
+      case BoosterType.FreeMove:
+        return s.selectedSlot === null ? '选择硬币' : '选择目标槽';
+      default:
+        return '';
+    }
+  }
   private goldInitialized = false;
   private slotHighlightAlpha: number[] = new Array(15).fill(0);
   private slotHighlightTarget: number[] = new Array(15).fill(0);
@@ -436,7 +471,9 @@ export class TableView {
       (...args) => this.drawSpriteFit(...args),
     );
 
-    const keys = Object.keys(CASINO_2D_URIS) as Casino2DSpriteKey[];
+    const keys: Casino2DSpriteKey[] = this.table
+      ? ['icon_star_coin', 'obs_ice', 'obs_curtain_tassel', 'icon_crown']
+      : (Object.keys(CASINO_2D_URIS) as Casino2DSpriteKey[]);
     this.totalSprites = keys.length;
     for (const k of keys) {
       const img: HTMLImageElement | null =
@@ -445,9 +482,15 @@ export class TableView {
           : typeof Image !== 'undefined'
             ? new Image()
             : null;
-      if (!img) continue;
+      if (!img) {
+        this.loadedCount++;
+        continue;
+      }
       img.onload = () => {
         this.sprites[k] = img;
+        this.loadedCount++;
+      };
+      img.onerror = () => {
         this.loadedCount++;
       };
       img.src = CASINO_2D_URIS[k];
@@ -461,11 +504,16 @@ export class TableView {
   }
 
   resize(cssW: number, cssH: number, dpr: number, safe: SafeArea): void {
+    this.idleUpdate = false;
+    this.rack = undefined;
+    this.goalOrbs.length = 0;
+    this.idleFrame = '';
     this.cssW = cssW;
     this.cssH = cssH;
     if (this.table) {
       const desktop = HAS_DOM && window.innerWidth > window.innerHeight * 0.64;
       dpr = renderScale(cssW, cssH, desktop ? 2 * dpr : dpr, HAS_DOM);
+      if (!HAS_DOM) dpr = this.miniResolution.limit(dpr, cssW, cssH);
     } else dpr = Math.min(2, Math.max(1, dpr));
     this.dpr = dpr;
     this.safe = safe;
@@ -491,6 +539,8 @@ export class TableView {
   }
 
   setHintSlots(pair: [number, number] | null): void {
+    this.revision++;
+    this.idleUpdate = false;
     this.hintSlots = pair;
   }
 
@@ -513,8 +563,10 @@ export class TableView {
   }
 
   setDealHeld(held: boolean, instant = false): void {
+    this.idleUpdate = false;
     this.dealHeld = held;
     if (instant) {
+      this.idleFrame = '';
       this.dealPressPos = held ? 0.96 : 0;
       this.dealPressVel = 0;
     } else if (held) {
@@ -523,6 +575,7 @@ export class TableView {
   }
 
   pressDealButton(): void {
+    this.idleUpdate = false;
     this.dealPressPos = 1.0;
     this.dealPressVel = -7.8;
     this.dealBurstFlash = 1.0;
@@ -668,6 +721,11 @@ export class TableView {
 
   sync(snap: EngineSnapshot, events: GameEvent[]): void {
     this.revision++;
+    this.idleUpdate = false;
+    this.toolReason.clear();
+    this.overlayOnCoins = snap.slots.some((s) =>
+      s.coins.some((c) => c.stage > 0 && (c.type === CoinType.Frozen || c.type === CoinType.Tied)),
+    );
     const explicitAnimUids = new Set<number>();
 
     if (!this.goldInitialized) {
@@ -680,6 +738,8 @@ export class TableView {
     // Detect clean board switch (campaign/calendar switch) so old board coins don't fly across new level
     const isBoardReset =
       !this.lastSnap ||
+      (this.lastSnap.slots !== snap.slots &&
+        !events.some((e) => e.type === 'booster_used' && e.booster === BoosterType.Undo)) ||
       this.lastSnap.mode !== snap.mode ||
       this.lastSnap.campaignId !== snap.campaignId ||
       this.lastSnap.boardIndex !== snap.boardIndex ||
@@ -687,6 +747,13 @@ export class TableView {
       Math.abs(this.lastSnap.stageIndex - snap.stageIndex) > 1;
 
     if (isBoardReset) {
+      this.toolPush.fill(0);
+      this.boosterCardLift.fill(0);
+      this.slotHighlightAlpha.fill(0);
+      this.lockShake.clear();
+      this.particles.length = 0;
+      this.goalPop = 0;
+      this.rack = undefined;
       this.flyingCoins = [];
       this.coinGlides.clear();
       this.coinSelectLift.clear();
@@ -703,6 +770,7 @@ export class TableView {
     }
 
     for (const ev of events) {
+      if (ev.type === 'booster_used') this.pushTool(ev.booster);
       if (ev.type === 'move') {
         const dstSlot = snap.slots[ev.dstSlot];
         if (dstSlot) {
@@ -819,7 +887,7 @@ export class TableView {
           }
           const spawnedSet = new Set<number>(ev.spawnedUids);
           for (const uid of ev.spawnedUids) explicitAnimUids.add(uid);
-          const matchesGoal = snap.goals.some((g) => g.coinTier === ev.toTier || g.coinTier === ev.fromTier);
+          const matchesGoal = snap.goals.some((g) => g.coinTier === ev.toTier);
           this.mergeAnims.push({
             slotIndex: ev.slotIndex,
             cx: r.x + r.w * 0.5,
@@ -893,6 +961,8 @@ export class TableView {
                 const ang = -Math.PI * 0.85 + Math.random() * Math.PI * 0.7;
                 const spd = 140 + Math.random() * 190;
                 this.debrisCoins.push({
+                  slot: meta.slot,
+                  index: meta.idx,
                   x: meta.x,
                   y: meta.y,
                   vx: Math.cos(ang) * spd,
@@ -903,7 +973,7 @@ export class TableView {
                   type: meta.type,
                   tier: meta.tier,
                   stage: meta.stage,
-                  life: 0,
+                  life: -0.17,
                   maxLife: 0.48 + Math.random() * 0.2,
                 });
               }
@@ -958,6 +1028,18 @@ export class TableView {
     dt: number,
     st?: { showTitle: boolean; drawerOpen: boolean; modalOpen: boolean; snap: EngineSnapshot },
   ): void {
+    this.frameSeconds = dt;
+    if (
+      (this.table || !HAS_DOM) &&
+      this.idleUpdate &&
+      st &&
+      this.drawerBlend === Number(st.drawerOpen) &&
+      this.titleBlend === Number(st.showTitle) &&
+      this.modalBlend === Number(st.modalOpen)
+    )
+      return;
+    this.focusMoving = false;
+    this.shadeMoving = false;
     // 1. Tactile spring physics on the 3-layer nested 2.5D "发币" plunger button!
     const targetPress = this.dealHeld ? 0.94 : 0.0;
     const stiffness = this.dealHeld ? 360 : 250;
@@ -965,8 +1047,8 @@ export class TableView {
     const acc = (targetPress - this.dealPressPos) * stiffness - this.dealPressVel * damping;
     this.dealPressVel += acc * dt;
     this.dealPressPos += this.dealPressVel * dt;
-    if (!this.dealHeld && Math.abs(this.dealPressPos) < 0.002 && Math.abs(this.dealPressVel) < 0.01) {
-      this.dealPressPos = 0;
+    if (Math.abs(this.dealPressPos - targetPress) < 0.002 && Math.abs(this.dealPressVel) < 0.01) {
+      this.dealPressPos = targetPress;
       this.dealPressVel = 0;
     }
     this.dealPressPos = Math.max(-0.18, Math.min(1.06, this.dealPressPos));
@@ -1008,6 +1090,7 @@ export class TableView {
         this.slotHighlightTarget[s] = target;
         this.slotHighlightAlpha[s] += (target - this.slotHighlightAlpha[s]) * Math.min(1, dt * 14);
         if (Math.abs(target - this.slotHighlightAlpha[s]) < 0.005) this.slotHighlightAlpha[s] = target;
+        else this.shadeMoving = true;
 
         const sm = snap.slots[s];
         if (!sm) continue;
@@ -1016,6 +1099,7 @@ export class TableView {
           const inSel =
             isSel && snap.selectedRange !== null && ci >= snap.selectedRange.start && ci <= snap.selectedRange.end;
           const cur = this.coinSelectLift.get(uid) ?? 0;
+          if (!inSel && cur === 0) continue;
           const tgt = inSel ? 1 : 0;
           const next = cur + (tgt - cur) * Math.min(1, dt * (inSel ? 18 : 14));
           if (Math.abs(tgt - next) < 0.004) {
@@ -1023,24 +1107,18 @@ export class TableView {
             else this.coinSelectLift.set(uid, 1);
           } else {
             this.coinSelectLift.set(uid, next);
+            this.shadeMoving = true;
           }
         }
       }
 
-      // Smooth booster card armed lift
-      const isCal = snap.mode === GameMode.CalendarSingle;
-      const bTypes = isCal
-        ? [BoosterType.Undo, BoosterType.Reverse, BoosterType.FreeMove, BoosterType.Hammer, BoosterType.Shuffle]
-        : [
-            BoosterType.Hammer,
-            BoosterType.Shuffle,
-            BoosterType.FreeMove,
-            BoosterType.RentSlot,
-            BoosterType.Reverse,
-          ];
-      for (let i = 0; i < 5; i++) {
-        const tgt = snap.activeBooster === bTypes[i] ? 1 : 0;
-        this.boosterCardLift[i] += (tgt - this.boosterCardLift[i]) * Math.min(1, dt * 15);
+      const bTypes = toolsFor(snap.mode);
+      for (let i = 0; i < bTypes.length; i++) {
+        const tgt = Number(snap.activeBooster === bTypes[i]);
+        const value = this.boosterCardLift[i] + (tgt - this.boosterCardLift[i]) * Math.min(1, dt * 18);
+        this.boosterCardLift[i] = Math.abs(value - tgt) < 0.005 ? tgt : value;
+        this.toolPush[i] = Math.max(0, this.toolPush[i] - dt * 6.25);
+        if (this.toolPush[i] || this.boosterCardLift[i] !== tgt) this.focusMoving = true;
       }
     }
 
@@ -1107,22 +1185,24 @@ export class TableView {
         }
         ma.waveSparkIdx++;
       }
-      // Phase 3: Candy starburst + soft micro-shake + optional Goal Resonance Comet!
+      // Target the matching socket after the current stage is resolved.
       if (!ma.flashFired && lt >= 0.39) {
         ma.flashFired = true;
         this.spawnBurst(ma.cx, ma.cy, ma.isNewTier ? 22 : 16, ma.isNewTier ? '#fff078' : '#ffe55c');
         this.boardShake = Math.max(this.boardShake, ma.isNewTier ? 3.8 : 2.2);
         this.boardShakeT = 0.18;
         this.propBounce = 1.0;
-        if (ma.matchesGoal || ma.isNewTier) {
+        const dest = this.rack?.items.find((item) => item.tier === ma.toTier);
+        if (this.table ? dest : ma.matchesGoal || ma.isNewTier) {
+          const targetX = this.goalPlaqueCx + (dest ? dest.coinX * this.rack!.size : 0);
           const side = ma.cx < this.layout.W * 0.5 ? -44 : 44;
           this.goalOrbs.push({
             tier: ma.toTier,
             fromX: ma.cx,
             fromY: ma.cy,
-            ctrlX: (ma.cx + this.goalPlaqueCx) * 0.5 + side,
+            ctrlX: (ma.cx + targetX) * 0.5 + side,
             ctrlY: Math.min(ma.cy, this.goalPlaqueCy) - 24,
-            toX: this.goalPlaqueCx,
+            toX: targetX,
             toY: this.goalPlaqueCy,
             t: 0,
             dur: 0.42,
@@ -1134,9 +1214,17 @@ export class TableView {
       }
     }
 
-    // 5b. Goal resonance comet arcs flying up into the 9-sliced Goal Plaque!
+    // Follow the goal coin through to impact.
     for (let i = this.goalOrbs.length - 1; i >= 0; i--) {
       const go = this.goalOrbs[i];
+      if (this.table && this.rack) {
+        const dest = this.rack.items.find((item) => item.tier === go.tier);
+        if (!dest) {
+          this.goalOrbs.splice(i, 1);
+          continue;
+        }
+        go.toX = this.goalPlaqueCx + dest.coinX * this.rack.size;
+      }
       go.t += dt / go.dur;
       if (go.t >= 1) {
         this.goalPop = 1.0;
@@ -1188,6 +1276,7 @@ export class TableView {
     for (let i = this.debrisCoins.length - 1; i >= 0; i--) {
       const dc = this.debrisCoins[i];
       dc.life += dt;
+      if (dc.life < 0) continue;
       if (dc.life >= dc.maxLife) {
         this.debrisCoins.splice(i, 1);
         continue;
@@ -1408,7 +1497,8 @@ export class TableView {
   }
 
   private coverKind(sm: SlotModel, quickRentIdx: number) {
-    if (sm.index === quickRentIdx || sm.state === SlotState.RentLocked) return Lid.Hourglass;
+    if (sm.index === quickRentIdx) return Lid.Hourglass;
+    if (sm.state === SlotState.RentLocked) return Lid.Lock;
     if (sm.state === SlotState.Free || sm.state === SlotState.Completed) return Lid.Crown;
     if (sm.state === SlotState.Purchaseable) return Lid.Star;
     if (sm.state === SlotState.Locked) return Lid.Lock;
@@ -1416,20 +1506,15 @@ export class TableView {
   }
 
   private findQuickRentSlotIndex(snap: EngineSnapshot): number {
-    if (snap.mode !== GameMode.MainCampaign) return -1;
-    for (const s of snap.slots) {
-      if (s.state === SlotState.RentLocked) return s.index;
-    }
-    if ((snap.boosterCounts[BoosterType.RentSlot] ?? 0) <= 0) return -1;
-    let sawUnlockable = false;
-    for (const s of snap.slots) {
-      if (s.state === SlotState.Free || s.state === SlotState.Purchaseable) {
-        sawUnlockable = true;
-      } else if (sawUnlockable && s.state === SlotState.Locked) {
-        return s.index;
-      }
-    }
-    return -1;
+    if (
+      snap.mode !== GameMode.MainCampaign ||
+      snap.activeBooster !== BoosterType.None ||
+      snap.selectedSlot !== null ||
+      (snap.boosterCounts[BoosterType.RentSlot] ?? 0) <= 0
+    )
+      return -1;
+    const slot = rentTarget(snap.slots);
+    return slot && (slot.state === SlotState.Locked || slot.state === SlotState.RentLocked) ? slot.index : -1;
   }
 
   private findPrimaryLockedSlotIndex(snap: EngineSnapshot, quickRentIdx: number): number {
@@ -1444,58 +1529,93 @@ export class TableView {
   render(st: Render2DState): void {
     const ctx = this.ctx;
     const L = this.layout;
-    if (this.table) {
+    let hudKey = '',
+      shadeKey = '';
+    if (this.table || !HAS_DOM) {
       const s = st.snap;
-      const running =
+      const lease = s.slots.find((slot) => slot.state === SlotState.RentOpened);
+      const rentSec = lease ? Math.ceil(lease.rentTimeLeft) : -1;
+      const change =
+        this.drawerBlend !== Number(st.drawerOpen) ||
+        (this.modalBlend > 0 && this.modalBlend < 1) ||
+        this.titleBlend !== Number(st.showTitle);
+      const motion =
+        this.boardShakeT ||
         this.flyingCoins.length ||
         this.coinGlides.size ||
-        this.coinSelectLift.size ||
+        this.mergeAnims.length ||
         this.landingBounce.size ||
         this.coinRecoil.size ||
-        this.mergeAnims.length ||
-        this.flipAnims.size ||
-        this.goalOrbs.length ||
-        this.hammerAnims.length ||
-        this.debrisCoins.length ||
-        this.particles.length ||
-        this.unlockAnims.length ||
+        this.shadeMoving;
+      const pulse =
+        HAS_DOM &&
+        !st.drawerOpen &&
+        !this.modalBlend &&
+        !st.purchase &&
+        (st.activeHint?.kind === 'move' || s.selectedSlot !== null);
+      const paint =
+        (motion && this.overlayOnCoins) ||
+        this.particles.some((p) => p.kind === 'sprite') ||
         this.lockShake.size ||
-        this.boardShakeT ||
         this.goldPop ||
         this.goalPop ||
+        this.focusMoving ||
+        this.displayGold !== s.gold ||
+        this.mergeAnims.length ||
+        this.boardShakeT ||
+        change ||
+        this.unlockAnims.length ||
+        (st.toast && (st.toast.alpha < 1 || st.toast.age < 0.9));
+      const running =
+        motion ||
+        this.particles.length ||
+        this.goalOrbs.length ||
+        paint ||
+        pulse ||
+        this.hammerAnims.length ||
+        this.debrisCoins.length ||
+        this.flipAnims.size ||
         this.dealPressVel ||
-        this.dealBurstFlash ||
-        this.slotHighlightAlpha.some((a) => a > 0) ||
-        st.toast ||
-        st.activeHint ||
-        s.activeBooster !== BoosterType.None ||
-        this.drawerBlend ||
-        st.drawerOpen ||
-        this.modalBlend ||
-        this.titleBlend !== Number(st.showTitle) ||
-        s.slots.some((a) => a.state === SlotState.RentOpened);
-      const key = running
-        ? ''
-        : [
-            this.revision,
-            st.showTitle,
-            st.muted,
-            this.loadedCount,
-            this.dealPressPos,
-            Math.round(this.displayGold),
-            Math.ceil(s.timeLeft),
-            s.movesLeft,
-            this.boosterCardLift.map((a) => a.toFixed(2)),
-          ].join('/');
-      if (key && this.idleFrame === key && !this.table.invalidated) return;
-      this.idleFrame = key;
+        this.dealBurstFlash;
+      this.idleUpdate = !running;
+      if (this.table && !HAS_DOM && this.miniResolution.observe(!!running, this.frameSeconds)) {
+        const next = this.miniResolution.limit(this.dpr, L.W, L.H);
+        if (next < this.dpr) {
+          this.dpr = next;
+          this.table.resize(L as EnamelLayout, next);
+        }
+      }
+      // Wall clocks only change their glyphs once per second. In the mini-game
+      // the settled selection, hint and open panels have no idle animation.
+      const key = [
+        this.revision,
+        st.showTitle,
+        st.muted,
+        this.loadedCount,
+        st.drawerOpen,
+        st.drawerTab,
+        st.calendarPage,
+        s.calendarStatus,
+        s.isNoMoreMoves,
+        Math.ceil(s.timeLeft),
+        s.movesLeft,
+        rentSec,
+        st.purchase,
+        st.toast?.text,
+        st.toast?.subText,
+        st.activeHint?.kind,
+      ].join('/');
+      const frame = running ? '' : key + '/' + this.dealPressPos;
+      if (frame && this.idleFrame === frame && !this.table?.invalidated) return;
+      this.idleFrame = frame;
+      if (!paint && !pulse) hudKey = key;
+      if (!motion && !pulse) shadeKey = this.revision + '/' + st.showTitle + '/' + (rentSec < 0);
     }
     const shake = (this.boardShake * this.boardShakeT) / 0.24;
-    const shakeX = (Math.random() - 0.5) * shake * 1.4,
-      shakeY = (Math.random() - 0.5) * shake;
+    const shakeX = shake ? (Math.random() - 0.5) * shake * 1.4 : 0,
+      shakeY = shake ? (Math.random() - 0.5) * shake : 0;
     this.shakeX = shakeX;
     this.shakeY = shakeY;
-    this.hits = [];
     if (st.drawerOpen) this.lastDrawerTab = st.drawerTab;
 
     ctx.save();
@@ -1510,13 +1630,17 @@ export class TableView {
             ? '继续挑战'
             : '开始游戏'
           : st.snap.mode === GameMode.MainCampaign
-            ? '发币'
+            ? this.prompt(st.snap) || '发币'
             : '',
         this.dealPressPos,
         shakeX,
         shakeY,
+        hudKey,
+        shadeKey,
       );
     } else this.drawMintCheckerBackground();
+    const refresh = !this.table || this.table.paintHud;
+    if (refresh) this.hits = [];
     ctx.save();
     ctx.translate(shakeX, shakeY);
     if (!this.table) this.drawSprite('tray_empty', L.trayX, L.trayY, L.trayW, L.trayH);
@@ -1530,6 +1654,7 @@ export class TableView {
       this.drawHammerAnims();
     }
     if (
+      refresh &&
       !st.showTitle &&
       st.activeHint &&
       st.activeHint.kind === 'move' &&
@@ -1542,56 +1667,68 @@ export class TableView {
 
     // 4. Gameplay HUD + 3-Layer Nested "发币" Plunger Button (fades smoothly in/out against Title!)
     const playAlpha = this.table ? (st.showTitle ? 0 : 1) : 1 - this.titleBlend;
-    if (playAlpha > 0.01) {
-      ctx.save();
-      ctx.globalAlpha = playAlpha;
-      if (this.table) {
-        const g = this.enamel.header(
-          L,
-          st,
-          this.qaGoalsOverride,
-          this.displayGold,
-          this.goldPop,
-          this.goalPop,
-          playAlpha > 0.5,
-        );
-        this.goalPlaqueCx = L.W / 2;
-        this.goalPlaqueCy = g;
-      } else {
-        if (st.snap.mode === GameMode.MainCampaign) {
-          this.drawSplitDealButton(st.clock, playAlpha);
+    if (!refresh && this.table && !st.showTitle && this.rack) this.table.goals(this.rack, 1);
+    if (refresh) {
+      if (playAlpha > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = playAlpha;
+        if (this.table) {
+          const g = this.enamel.header(
+            this.table,
+            L,
+            st,
+            this.qaGoalsOverride,
+            this.displayGold,
+            this.goldPop,
+            this.goalPop,
+            playAlpha > 0.5,
+          );
+          this.goalPlaqueCx = L.W / 2;
+          this.rack = g;
+          this.goalPlaqueCy = g.y;
+        } else {
+          if (st.snap.mode === GameMode.MainCampaign) {
+            this.drawSplitDealButton(st.clock, playAlpha);
+          }
+          this.drawTopHud(st, playAlpha > 0.5);
         }
-        this.drawTopHud(st, playAlpha > 0.5);
+        this.drawBottomDock(st, playAlpha > 0.5);
+        ctx.restore();
       }
-      this.drawBottomDock(st, playAlpha > 0.5);
-      ctx.restore();
-    }
 
-    // 5. Title Overlay (slides & fades smoothly — ZERO 1-frame hard cut!)
-    if (this.table ? st.showTitle : this.titleBlend > 0.01) {
-      if (this.table) this.enamel.title(L, st, 1);
-      else this.drawTitleOverlay(st, this.titleBlend);
-    }
+      // 5. Title Overlay (slides & fades smoothly — ZERO 1-frame hard cut!)
+      if (this.table ? st.showTitle : this.titleBlend > 0.01) {
+        if (this.table) this.enamel.title(L, st, 1);
+        else this.drawTitleOverlay(st, this.titleBlend);
+      }
 
-    // 6. Calendar / No-Moves Modals (smooth scale+fade)
-    if (!st.showTitle && this.modalBlend > 0.01) {
-      if (st.snap.mode === GameMode.CalendarSingle && st.snap.calendarStatus !== 'playing') {
-        this.drawCalendarEndModal(st, this.modalBlend);
-      } else if (st.snap.mode === GameMode.MainCampaign && st.snap.isNoMoreMoves) {
-        this.drawNoMovesModal(this.modalBlend);
+      // The backdrop owns every pointer throughout the modal transition.
+      if (st.drawerOpen || this.drawerBlend > 0 || this.modalBlend > 0 || st.purchase) {
+        this.hits.length = 0;
+        this.addHit('drawer_noop', 0, 0, L.W, L.H);
+      }
+      // 6. Calendar / No-Moves Modals (smooth scale+fade)
+      if (!st.showTitle && this.modalBlend > 0.01) {
+        if (st.snap.mode === GameMode.CalendarSingle && st.snap.calendarStatus !== 'playing') {
+          this.drawCalendarEndModal(st, this.modalBlend);
+        } else if (st.snap.mode === GameMode.MainCampaign && st.snap.isNoMoreMoves) {
+          this.drawNoMovesModal(this.modalBlend);
+        }
       }
     }
-
     // 7. VFX Sparkles, Shards & Goal Resonance Comets
     this.drawGoalOrbs();
     this.drawParticles();
 
     // 8. Drawer Modal (smooth spring scale+fade!) & Toast Banner
-    if (this.drawerBlend > 0.01) {
-      this.drawDrawerModal(st, this.drawerBlend);
-    }
-    if (st.toast && st.toast.alpha > 0.01) {
-      this.drawToast(st.toast);
+    if (refresh) {
+      if (st.purchase) this.enamel.confirm(L, st.purchase);
+      if (this.drawerBlend > 0.01) {
+        this.drawDrawerModal(st, this.drawerBlend);
+      }
+      if (st.toast && !st.purchase && !st.drawerOpen && this.modalBlend === 0 && st.toast.alpha > 0.01) {
+        this.drawToast(st.toast);
+      }
     }
 
     ctx.restore();
@@ -1690,7 +1827,7 @@ export class TableView {
       const hlAlpha = this.slotHighlightAlpha[slotIdx] ?? 0;
 
       if (this.table) {
-        if (hlAlpha > 0.01)
+        if (hlAlpha > 0.01 && this.table.paintShade)
           this.enamel.focus(
             this.table.shade,
             this.layout as EnamelLayout,
@@ -1704,7 +1841,8 @@ export class TableView {
           const u = this.lockShake.get(slotIdx) ?? 0;
           const shake = Math.sin(u * 18) * 4 * u;
           this.table.cover(slotIdx, kind, shake);
-          if (kind !== Lid.Lock) this.enamel.offer({ ...r, x: r.x + shake }, sm, kind === Lid.Hourglass);
+          if (kind !== Lid.Lock && this.table.paintHud)
+            this.enamel.offer({ ...r, x: r.x + shake }, sm, kind === Lid.Hourglass);
           continue;
         }
       }
@@ -1773,7 +1911,9 @@ export class TableView {
         }
       }
 
-      for (let vi = 0; vi < visibleCoins.length; vi++) {
+      // The closest opaque disc rejects fragments of every disc behind it.
+      for (let k = 0; k < visibleCoins.length; k++) {
+        const vi = this.table ? visibleCoins.length - 1 - k : k;
         const { idx, coin } = visibleCoins[vi];
         const pt = this.getCoinPos(slotIdx, idx);
         const isFront = vi === visibleCoins.length - 1;
@@ -1794,7 +1934,7 @@ export class TableView {
         // Smooth spring selection lift + gentle floating breathe (zero instant jump!)
         const selLift = this.coinSelectLift.get(coin.uid) ?? 0;
         if (selLift > 0.002) {
-          const waveBob = Math.sin(clock * 8.5 - idx * 0.45) * 1.6 * selLift;
+          const waveBob = !HAS_DOM ? 0 : Math.sin(clock * 8.5 - idx * 0.45) * 1.6 * selLift;
           cy -= (this.table ? 0 : selLift * 7.5) + waveBob;
           sx *= 1 + selLift * LIFT_SCALE;
           sy *= 1 + selLift * LIFT_SCALE;
@@ -1882,7 +2022,7 @@ export class TableView {
         this.drawUprightCoin(drawType, coin.tier, drawStage, cx, cy, pt.size, sx, sy, showNum);
       }
 
-      this.drawSlotObstaclesAndTags(sm, r, clock);
+      if (!this.table || this.table.paintHud) this.drawSlotObstaclesAndTags(sm, r, clock);
     }
   }
 
@@ -2045,6 +2185,10 @@ export class TableView {
       const y = inv * inv * go.fromY + 2 * inv * u * go.ctrlY + u * u * go.toY;
       const sc = 0.88 - u * 0.32 + Math.sin(u * Math.PI) * 0.25;
 
+      if (this.table) {
+        this.table.hardware.token(go.tier, x, y, 29 * sc, 10, 0.25 + Math.sin(Math.PI * u) * 0.52, Math.PI * 2 * u);
+        continue;
+      }
       ctx.save();
       const g = ctx.createRadialGradient(x, y, 2, x, y, 22 * sc);
       g.addColorStop(0, 'rgba(255, 250, 210, 0.92)');
@@ -2056,14 +2200,17 @@ export class TableView {
       ctx.fill();
       ctx.restore();
 
-      if (this.table) this.enamel.token(go.tier, x, y, 13 * sc);
-      else this.drawUprightCoin(CoinType.Default, go.tier, 0, x, y, 26, sc, sc, true);
+      this.drawUprightCoin(CoinType.Default, go.tier, 0, x, y, 26, sc, sc, true);
     }
   }
 
   private drawDebrisCoins(): void {
     const ctx = this.ctx;
     for (const dc of this.debrisCoins) {
+      if (dc.life < 0 && this.table) {
+        this.drawMesh(dc.type, dc.tier, dc.stage, dc.slot, dc.index, true);
+        continue;
+      }
       const u = dc.life / dc.maxLife;
       ctx.save();
       ctx.globalAlpha = Math.max(0, 1 - u * u);
@@ -2084,6 +2231,24 @@ export class TableView {
     const ctx = this.ctx;
     for (const ha of this.hammerAnims) {
       let ang = 0;
+      if (this.table) {
+        // Rotate about the hand. At contact the lower striking cap is
+        // centred on the chosen slot and only then does the stack scatter.
+        const down = Math.min(1, Math.max(0, (ha.t - 0.075) / 0.095));
+        const up = Math.min(1, Math.max(0, (ha.t - 0.17) / 0.27));
+        const t = down * down,
+          rise = easeOutCubic(up);
+        const angle = 2.16 - 1.02 * t + 0.78 * rise;
+        const s = 1.52 * this.layout.dockCardSize;
+        const scale = (0.71 + 0.29 * easeOutCubic(Math.min(1, ha.t / 0.1))) * (1 - up * up);
+        this.table.hardware.strike(
+          ha.x + s * (0.32 - 0.12 * t),
+          ha.y + s * (-0.51 + 0.37 * t - 0.38 * rise),
+          s * scale,
+          angle,
+        );
+        continue;
+      }
       let ox = 24;
       let oy = -28;
       let alpha = 1;
@@ -2256,7 +2421,7 @@ export class TableView {
   ): void {
     const ctx = this.ctx;
 
-    if (sm.state === SlotState.RentOpened && sm.rentTimeLeft > 0) {
+    if (sm.state === SlotState.RentOpened) {
       const pw = Math.min(r.w * 0.88, 46);
       const ph = 18;
       const px = r.x + (r.w - pw) * 0.5;
@@ -2267,7 +2432,7 @@ export class TableView {
       ctx.textBaseline = 'middle';
       drawOutlinedText(
         ctx,
-        `${Math.ceil(sm.rentTimeLeft)}s`,
+        sm.rentTimeLeft > 0 ? `${Math.ceil(sm.rentTimeLeft)}s` : '清空后关',
         px + pw * 0.5,
         py + ph * 0.5 + 0.5,
         '#ffffff',
@@ -2455,10 +2620,8 @@ export class TableView {
       const base = project(L, anchor);
       point = unproject(L, base.x + offsetX, base.y + offsetY, anchor.z);
     }
-    const contact = project(L, point);
-    point.z += lift * LIFT_HEIGHT + glide * 0.95;
-    const { x, y, size } = project(L, point);
-    if (front)
+    if (front && table.paintShade) {
+      const contact = project(L, point);
       this.enamel.shadow(
         table.shade,
         contact.x + this.shakeX,
@@ -2466,6 +2629,8 @@ export class TableView {
         contact.size,
         Math.max(lift * 0.56, glide),
       );
+    }
+    point.z += lift * LIFT_HEIGHT + glide * 0.95;
     table.batch.put(
       type,
       tier,
@@ -2479,7 +2644,9 @@ export class TableView {
       0,
       lift * 0.66,
     );
-    if (stage > 0 && type === CoinType.Frozen) this.drawSpriteFit('obs_ice', x, y, size, size, 0, 0.74);
+    if (!table.paintHud || stage <= 0) return;
+    const { x, y, size } = project(L, point);
+    if (type === CoinType.Frozen) this.drawSpriteFit('obs_ice', x, y, size, size, 0, 0.74);
     if (stage > 0 && type === CoinType.Tied && front) {
       const c = this.ctx;
       c.save();
@@ -2847,7 +3014,10 @@ export class TableView {
       const lx = L.W * 0.5 - bw - 7;
       const rx = L.W * 0.5 + 7;
 
-      if (this.table) {
+      if (this.table && this.prompt(snap)) {
+        this.enamel.choice(lx, by, bw * 2 + 14, bh, this.prompt(snap) + '   ·   取消', true);
+        if (interactive) this.addHit('booster', lx, by, bw * 2 + 14, bh, BoosterType.None);
+      } else if (this.table) {
         this.enamel.choice(lx, by, bw, bh, '返回主线', false);
         this.enamel.choice(rx, by, bw, bh, `日历  ${snap.calendarIndex}/${CALENDAR_LEVELS.length}`, true);
         if (interactive) {
@@ -2878,6 +3048,22 @@ export class TableView {
       }
     }
 
+    if (this.table) {
+      const types = toolsFor(snap.mode);
+      for (let i = 0; i < types.length; i++) {
+        const type = types[i],
+          lift = this.boosterCardLift[i],
+          press = Math.sin(this.toolPush[i] * Math.PI);
+        const { x, y, s, hit } = toolSeat(L, i, lift, press);
+        const count = snap.boosterCounts[type] ?? 0;
+        if (!this.toolReason.has(type)) this.toolReason.set(type, boosterBlock(snap, type));
+        const disabled = !!this.toolReason.get(type) || (!count && snap.gold < boosterPrice(type));
+        this.table.hardware.key(type, x, y, s, lift, press, disabled);
+        this.enamel.inventory(x, y, s, count, disabled);
+        if (interactive) this.addHit('booster', hit.x, hit.y, hit.w, hit.h, type);
+      }
+      return;
+    }
     const items: Array<{ type: BoosterType; card: Casino2DSpriteKey; icon: Casino2DSpriteKey; label: string }> =
       isCal
         ? [
@@ -2916,11 +3102,6 @@ export class TableView {
         ctx.restore();
       }
 
-      if (this.table) {
-        this.enamel.tool(cx, cy, cardS, it.icon, count);
-        if (interactive) this.addHit('booster', cx, cy, cardS, cardS, it.type);
-        continue;
-      }
       // Scheme-C pure iconic colored booster cards (clean rounded-square frame + centered flat-cel icon + red count badge, ZERO noisy bottom micro-text!)
       this.drawSpriteFit(it.card, cx + cardS * 0.5, cy + cardS * 0.5, cardS, cardS, 0, count > 0 ? 1 : 0.62);
       const iconBob = lift > 0.1 ? Math.sin(st.clock * 10) * 2.5 * lift : 0;
@@ -2988,25 +3169,19 @@ export class TableView {
   private drawParticles(): void {
     const ctx = this.ctx;
     for (const p of this.particles) {
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, p.alpha);
-      if (this.table && (p.kind === 'star' || p.kind === 'dot')) {
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.rot);
-        ctx.shadowBlur = 8;
-        ctx.shadowColor = '#ffb727';
-        ctx.fillStyle = p.kind === 'star' ? '#fff8cd' : p.color;
-        const size = p.size * 0.86;
-        ctx.beginPath();
-        for (let j = 0; j < 8; j++) {
-          const a = (j * Math.PI) / 4,
-            r = j % 2 === 0 ? size : size * 0.31;
-          ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-        }
-        ctx.fill();
-        ctx.restore();
+      if (this.table && p.kind !== 'sprite') {
+        this.table.sparks.put(
+          p.x,
+          p.y,
+          p.kind === 'ring' ? -p.size : p.size * 0.86,
+          p.rot,
+          p.kind === 'star' ? '#fff8cd' : p.color,
+          p.alpha,
+        );
         continue;
       }
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.alpha);
       if (p.kind === 'ring') {
         ctx.strokeStyle = p.color;
         ctx.lineWidth = 3.5;
@@ -3382,7 +3557,9 @@ export class TableView {
     const tw = Math.min(L.W - 48, 286);
     const th = toast.subText ? 54 : 38;
     const tx = (L.W - tw) * 0.5;
-    const ty = this.table ? L.trayY - th - 6 + toast.yOff * 0.18 : L.trayY + 18 + toast.yOff;
+    const ty = this.table
+      ? Math.max(this.safe.top, L.topY + (Math.min(L.W * 0.091, (L.trayY - L.topY) * 0.354) - th) * 0.5)
+      : L.trayY + 18 + toast.yOff;
     this.enamel.key(tx, ty, tw, th, 16, true);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';

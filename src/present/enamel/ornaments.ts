@@ -13,23 +13,27 @@ export enum Inlay {
   Ruby,
   Teal,
   Sand,
+  Blue,
+  Violet,
+  Green,
+  Walnut,
 }
 
 type Profile = Array<[radius: number, y: number]>;
-type Mount = (geometry: T.BufferGeometry, inlay: Inlay) => void;
+export type Mount = (geometry: T.BufferGeometry, inlay: Inlay) => void;
 
-function turned(profile: Profile, segments = 32) {
+export function turned(profile: Profile, segments = 32) {
   return new T.LatheGeometry(
     profile.map(([r, y]) => new T.Vector2(r, y)),
     segments,
   );
 }
 
-function relief(outline: number[][], height: number, bevel: number) {
+export function relief(outline: number[][], height: number, bevel: number, bevelSegments = 3) {
   const shape = new T.Shape(outline.map(([x, y]) => new T.Vector2(x, y)));
   return new T.ExtrudeGeometry(shape, {
     depth: height,
-    bevelSegments: 3,
+    bevelSegments,
     bevelSize: bevel,
     bevelThickness: bevel,
     curveSegments: 6,
