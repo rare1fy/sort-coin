@@ -3,7 +3,7 @@ import { BoosterType, CoinType } from '../../core/types';
 import { DISTANCE, PITCH, cos, sin, type EnamelLayout } from './layout';
 import { Finish, Parts } from './model';
 import { boosterGlass, boosterModel } from './boosters';
-import { Inlay } from './ornaments';
+import { Inlay, Lid, ornament } from './ornaments';
 import type { CoinBatch } from './coins';
 import type { GoalSeat } from './rack';
 
@@ -236,6 +236,8 @@ export class Hardware {
   private geometryKey = '';
   private hammers: T.Mesh[] = [];
   private swings = 0;
+  private reverse?: T.Mesh;
+  private trophy?: T.Mesh;
   private L!: EnamelLayout;
 
   constructor(
@@ -267,6 +269,8 @@ export class Hardware {
   begin(L: EnamelLayout, refresh: boolean) {
     this.L = L;
     this.swings = 0;
+    if (this.trophy) this.trophy.visible = false;
+    if (this.reverse) this.reverse.visible = false;
     for (const m of refresh ? this.group.children : this.hammers) m.visible = false;
   }
 
@@ -318,6 +322,32 @@ export class Hardware {
     p.y -= board.y;
     const d = (size * depth) / (this.L.scale * DISTANCE);
     this.coins.put(CoinType.Default, tier, 0, p, d, d, true, turn, PITCH + tilt);
+  }
+
+  victory(overlay: T.Scene, x: number, y: number, size: number, blend: number) {
+    if (!this.trophy) {
+      const parts = new Parts();
+      ornament(Lid.Crown, (g, color) => parts.mount(g.translate(0, -0.32, -0.083), paint, color));
+      const gold = enamel();
+      // Depth-sort within the crown but composite it after the transparent menu plane.
+      gold.transparent = true;
+      this.trophy = new T.Mesh(parts.geometry(), gold);
+      this.trophy.renderOrder = 1;
+      overlay.add(this.trophy);
+    }
+    this.place(this.trophy, x, y, size, -0.45, 8.5);
+    this.trophy.rotation.y = (1 - blend) * -1.12;
+    this.trophy.rotation.z = -0.065 + (1 - blend) * 0.26;
+  }
+
+  floatingTool(kind: BoosterType, x: number, y: number, size: number, bank: number) {
+    if (kind === BoosterType.Hammer) return this.strike(x, y, size, 1.95 + bank);
+    if (!this.reverse) {
+      this.reverse = new T.Mesh(keyGeometry(BoosterType.Reverse, true).geo, this.plaque.material);
+      this.group.add(this.reverse);
+    }
+    this.place(this.reverse, x, y, size, -0.32, 10);
+    this.reverse.rotation.z = bank;
   }
 
   strike(x: number, y: number, size: number, angle: number) {

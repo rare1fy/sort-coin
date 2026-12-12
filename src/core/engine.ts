@@ -55,7 +55,8 @@ import {
   resolveStageData,
   type ResolvedStageData,
 } from './progress';
-import { LiveDealRandom, type IDealRandom } from './rng';
+import { fisherYatesShuffle, LiveDealRandom, type IDealRandom } from './rng';
+import { integer, knownCampaign, readBoard, validHardDeal, validSimplifier, validStreak, validWindow } from './save';
 import {
   getBoardLastTier,
   getBoardStartTier,
@@ -108,9 +109,15 @@ const RAINBOW_BLOCKING_TYPES = new Set<CoinType>([
 ]);
 
 // A move and all its automatic reveals/completions are a single undo step.
-type UndoEntry = { slots: SlotModel[]; movesLeft: number };
+type UndoEntry = { slots: SlotModel[]; movesLeft: number; mergesTotal: number };
 
 export interface SerializedProgress {
+  version: 2;
+  slots: SlotModel[];
+  checkpointSlots: SlotModel[];
+  hardDeal: HardDealState;
+  simplifier: CheckpointSimplifierState;
+  lastDealDifficulty: string;
   campaignId: string;
   stageIndex: number;
   playerLevel: number;
@@ -129,6 +136,8 @@ export interface SerializedProgress {
 }
 
 export class PocketSortEngine {
+  // Calendar uses a separate board, but shares currency, tools and achievements.
+  private suspendedSlots: SlotModel[] | null = null;
   private uidCounter = 1;
   private groupCounter = 1;
   private coverCounter = 1;
@@ -215,6 +224,7 @@ export class PocketSortEngine {
   // ═══════════════════════════════════════════════════════════════════════════
 
   startMainCampaign(campaignId = this.campaignId, startStageIndex = 0): void {
+    this.suspendedSlots = null;
     this.mode = GameMode.MainCampaign;
     this.campaignId = campaignId;
     this.stageIndex = Math.max(0, startStageIndex);
@@ -226,6 +236,7 @@ export class PocketSortEngine {
     this.activeBooster = BoosterType.None;
     this.isNoMoreMoves = false;
     this.dealCountOnLevel = 0;
+    this.lastDealDifficulty = '标准';
     this.lossCount = 0;
     this.hardDeal = createHardDealState();
     this.simplifier = createCheckpointSimplifierState();
@@ -268,12 +279,30 @@ export class PocketSortEngine {
     this.refreshStuckState();
   }
 
+  /** Restore the exact board without replaying merges or paying rewards again. */
+  resumeMainCampaign(): void {
+    if (this.suspendedSlots) this.slots = this.suspendedSlots;
+    this.suspendedSlots = null;
+    if (this.mode !== GameMode.MainCampaign) this.undoStack = [];
+    this.mode = GameMode.MainCampaign;
+    this.calendarFailType = SingleLevelFailType.None;
+    this.calendarStatus = 'playing';
+    this.calendarTimerStarted = false;
+    this.movesLeft = this.timeLeft = 0;
+    this.selectedSlot = this.selectedRange = null;
+    this.activeBooster = BoosterType.None;
+    this.eventsQueue = [];
+    this.cleanupExpiredEmptyRentSlots();
+    this.refreshStuckState();
+  }
+
   /** Starts one of the 38 official Calendar Single-Level puzzles (`index = 1..38`). */
   startCalendarLevel(calendarIndex: number): RawCalendarLevel {
     const lv =
       CALENDAR_LEVELS.find((c) => c.index === calendarIndex) ??
       CALENDAR_LEVELS[Math.max(0, Math.min(CALENDAR_LEVELS.length - 1, calendarIndex - 1))];
 
+    if (this.mode === GameMode.MainCampaign) this.suspendedSlots = this.slots;
     this.mode = GameMode.CalendarSingle;
     this.calendarIndex = lv.index;
     this.calendarFailType = lv.failType as SingleLevelFailType;
@@ -525,11 +554,7 @@ export class PocketSortEngine {
     const blockLen = range.end - range.start + 1;
     const isGroup = movesAsGroup(srcSlot, range);
 
-    // Snapshot for Undo (in SingleLevel / Calendar mode, or always when undoStack enabled)
-    this.undoStack.push({
-      slots: cloneSlots(this.slots),
-      movesLeft: this.movesLeft,
-    });
+    this.rememberTurn();
 
     const moveCount = Math.min(blockLen, freeSpace);
     const startIdx = range.end - moveCount + 1;
@@ -1359,10 +1384,59 @@ export class PocketSortEngine {
     this.emit({ type: 'booster_used', booster: type, slotIndex });
   }
 
-  /** Exact `ShuffleLogic.Shuffle()` verified verbatim from `boosters_hints.txt` §1! */
+  // A calendar has no dispenser. Each remaining tier must keep its original
+  // ten coins, including hidden ones. Never move a future anchored mechanic
+  // without its cover, key or tag if the calendar data format changes.
+  private calendarSets(): Map<number, CoinEntity[]> | null {
+    const sets = new Map<number, CoinEntity[]>();
+    for (const s of this.slots) {
+      if (s.covers.length || s.slotTag || (s.coins.length && !isSlotActive(s))) return null;
+      for (const c of s.coins) {
+        if (c.type !== CoinType.Default && c.type !== CoinType.Hidden) return null;
+        const set = sets.get(c.tier);
+        if (set) set.push(c);
+        else sets.set(c.tier, [c]);
+      }
+    }
+    for (const set of sets.values()) {
+      if (set.length !== COINS_PER_SLOT_CAPACITY) return null;
+    }
+    return sets;
+  }
+
+  // The campaign shuffle may replace hidden packs with new coins. In a
+  // calendar, split each set over neighboring slots so the exposed pair
+  // always leads to the next pair. Hidden pieces stay hidden until exposed.
+  private shuffleCalendar(slots: SlotModel[], sets: CoinEntity[][]): void {
+    fisherYatesShuffle(slots, this.random);
+    for (const s of slots) s.coins = [];
+    if (!sets.some((set) => set.some((c) => c.type === CoinType.Hidden))) {
+      // Keep the existing all-visible shuffle's complete stacks.
+      sets.forEach((set, i) => { slots[i].coins = set; });
+      return;
+    }
+    fisherYatesShuffle(sets, this.random);
+    const split = this.random.rangeInt(3, 8);
+    sets.forEach((set, i) => {
+      set.sort((a, b) => a.type - b.type);
+      slots[i].coins.unshift(...set.slice(0, split));
+      slots[i + 1].coins.push(...set.slice(split));
+    });
+    for (const s of slots) this.resolveHiddenCoinsInSlot(s.index);
+  }
+
   private executeShuffleBooster(): boolean {
     const activeSlots = this.slots.filter((s) => s.state === SlotState.Opened); // excludes RentOpened!
     if (activeSlots.length === 0) return false;
+    if (this.mode === GameMode.CalendarSingle) {
+      const sets = this.calendarSets();
+      if (!sets || !sets.size || sets.size >= activeSlots.length) return false;
+      this.rememberTurn();
+      this.shuffleCalendar(activeSlots, [...sets.values()]);
+      this.consumeBooster(BoosterType.Shuffle);
+      this.processBoardReactions();
+      return true;
+    }
 
     const coinsByTier = new Map<number, CoinEntity[]>();
     const rainbows: CoinEntity[] = [];
@@ -1572,7 +1646,31 @@ export class PocketSortEngine {
     return true;
   }
 
-  /** Exact `HammerBoosterSystem` */
+  /** Exchange the target's other tiers into the exact seats vacated by the collected set. */
+  private collectCalendarTier(target: SlotModel): boolean {
+    const edge = target.coins[target.coins.length - 1];
+    const set = edge && this.calendarSets()?.get(edge.tier);
+    if (!set || target.coins.length > COINS_PER_SLOT_CAPACITY) return false;
+    this.rememberTurn();
+    const displaced = target.coins.filter((c) => c.tier !== edge.tier);
+    for (const s of this.slots) {
+      if (s === target || !s.coins.some((c) => c.tier === edge.tier)) continue;
+      const rest: CoinEntity[] = [];
+      for (const c of s.coins) {
+        if (c.tier !== edge.tier) rest.push(c);
+        else if (displaced.length) rest.push(displaced.pop()!);
+      }
+      s.coins = rest;
+      this.resolveHiddenCoinsInSlot(s.index);
+    }
+    target.coins = set;
+    for (const c of set) {
+      c.type = CoinType.Default;
+      c.groupId = 0;
+    }
+    return true;
+  }
+
   private applyHammerToSlot(slotIndex: number): boolean {
     const slot = this.slots[slotIndex];
     if (!validBoosterTarget(BoosterType.Hammer, slot)) {
@@ -1580,12 +1678,19 @@ export class PocketSortEngine {
       return false;
     }
 
-    // Release any CageKey coins instead of silently eating them!
-    const keysToRelease = slot.coins.filter((c) => c.type === CoinType.CageKey).map((c) => c.groupId);
-    slot.coins = [];
-    slot.covers = [];
-    if (slot.slotTag) slot.slotTag = null;
-    for (const cid of keysToRelease) this.releaseCageById(cid);
+    if (this.mode === GameMode.CalendarSingle) {
+      if (!this.collectCalendarTier(slot)) {
+        this.emit({ type: 'mistake', slotIndex, reason: 'hammer_incomplete' });
+        return false;
+      }
+    } else {
+      // Main campaign clears the whole slot, including linked keys.
+      const keysToRelease = slot.coins.filter((c) => c.type === CoinType.CageKey).map((c) => c.groupId);
+      slot.coins = [];
+      slot.covers = [];
+      if (slot.slotTag) slot.slotTag = null;
+      for (const cid of keysToRelease) this.releaseCageById(cid);
+    }
 
     this.consumeBooster(BoosterType.Hammer, slotIndex);
     this.processBoardReactions();
@@ -1644,10 +1749,7 @@ export class PocketSortEngine {
       return false;
     }
 
-    this.undoStack.push({
-      slots: cloneSlots(this.slots),
-      movesLeft: this.movesLeft,
-    });
+    this.rememberTurn();
 
     const tail = slot.coins.slice(startIdx).reverse();
     slot.coins.splice(startIdx, tail.length, ...tail);
@@ -1657,11 +1759,18 @@ export class PocketSortEngine {
     return true;
   }
 
+  private rememberTurn(): void {
+    this.undoStack.push({ slots: cloneSlots(this.slots), movesLeft: this.movesLeft, mergesTotal: this.mergesTotal });
+  }
+
   private executeUndoBooster(): boolean {
     const restored = this.undoStack.pop();
     if (!restored) return false;
     if (this.mode === GameMode.MainCampaign) this.restoreMainSlots(restored.slots);
-    else this.slots = restored.slots;
+    else {
+      this.slots = restored.slots;
+      this.mergesTotal = restored.mergesTotal;
+    }
     this.movesLeft = restored.movesLeft;
     this.consumeBooster(BoosterType.Undo);
     this.refreshStuckState();
@@ -1783,6 +1892,12 @@ export class PocketSortEngine {
 
   exportProgress(): SerializedProgress {
     return {
+      version: 2,
+      slots: cloneSlots(this.suspendedSlots ?? this.slots),
+      checkpointSlots: cloneSlots(this.checkpointSlots),
+      hardDeal: { ...this.hardDeal },
+      simplifier: { ...this.simplifier },
+      lastDealDifficulty: this.lastDealDifficulty,
       campaignId: this.campaignId,
       stageIndex: this.stageIndex,
       playerLevel: this.playerLevel,
@@ -1801,17 +1916,82 @@ export class PocketSortEngine {
     };
   }
 
+  // A retired coin or key can still exist in the retry snapshot.
+  private reserveBoardIds(board: SlotModel[]): void {
+    for (const s of board) {
+      for (const c of s.coins) {
+        this.uidCounter = Math.max(this.uidCounter, c.uid + 1);
+        this.groupCounter = Math.max(this.groupCounter, c.groupId + 1);
+        if (c.type === CoinType.CageKey) this.coverCounter = Math.max(this.coverCounter, c.groupId + 1);
+      }
+      for (const c of s.covers) this.coverCounter = Math.max(this.coverCounter, c.id + 1);
+    }
+  }
+
   importProgress(p: Partial<SerializedProgress>): void {
-    if (p.completedCalendars) {
-      this.completedCalendars = new Set(p.completedCalendars);
+    if (!p || typeof p !== 'object') return;
+    if (Array.isArray(p.completedCalendars)) {
+      this.completedCalendars = new Set(p.completedCalendars.filter(i => integer(i, 1, CALENDAR_LEVELS.length)));
     }
-    if (typeof p.gold === 'number') this.gold = p.gold;
-    if (p.boosterCounts) this.boosterCounts = { ...this.boosterCounts, ...p.boosterCounts };
-    if (p.campaignId && typeof p.stageIndex === 'number') {
+    if (integer(p.gold)) this.gold = p.gold;
+    for (const key of Object.keys(this.boosterCounts)) {
+      const type = Number(key) as BoosterType;
+      const saved = p.boosterCounts?.[type];
+      if (integer(saved)) this.boosterCounts[type] = saved;
+    }
+    if (!knownCampaign(p.campaignId) || !integer(p.stageIndex, 0, 1_000_000)) return;
+
+    const stage = resolveStageData(p.campaignId, p.stageIndex);
+    const { boardIndex, firstOpenedTier, lastOpenedTier, openedSlotsCount } = p;
+    let restored = false;
+    if (p.version === 2 && integer(boardIndex) && integer(firstOpenedTier) && integer(lastOpenedTier) &&
+        integer(openedSlotsCount, 1, BOARD_SLOTS_COUNT) &&
+        validWindow(boardIndex, firstOpenedTier, lastOpenedTier, stage.targetCoinTier)) {
+      const maxTier = getBoardLastTier(boardIndex);
+      const slots = readBoard(p.slots, maxTier, openedSlotsCount);
+      const checkpoint = readBoard(p.checkpointSlots, maxTier);
+      const board = slots ?? checkpoint;
+      if (board) {
+        this.campaignId = p.campaignId;
+        this.stageIndex = p.stageIndex;
+        this.playerLevel = stage.playerLevel;
+        this.boardIndex = boardIndex;
+        this.firstOpenedTier = firstOpenedTier;
+        this.lastOpenedTier = lastOpenedTier;
+        this.openedSlotsCount = openedSlotsCount;
+        this.suspendedSlots = null;
+        this.slots = board;
+        this.checkpointSlots = slots && checkpoint ? checkpoint : cloneSlots(board);
+        if (!slots) {
+          // Recover from a damaged live board without renewing an old lease.
+          for (const s of board) s.rentTimeLeft = 0;
+          this.syncSlotStatesWithStage(stage);
+        }
+        this.reserveBoardIds(this.slots);
+        this.reserveBoardIds(this.checkpointSlots);
+        this.hardDeal = validHardDeal(p.hardDeal) ? { ...p.hardDeal } : createHardDealState();
+        this.simplifier = validSimplifier(p.simplifier) ? { ...p.simplifier } : createCheckpointSimplifierState();
+        this.lastDealDifficulty = typeof p.lastDealDifficulty === 'string' && p.lastDealDifficulty.length < 16
+          ? p.lastDealDifficulty : '标准';
+        restored = true;
+      }
+    }
+    // Unversioned saves carried no board. Preserve purchased openings when
+    // rebuilding the stage, without replaying the purchase or any reactions.
+    if (!restored) {
       this.startMainCampaign(p.campaignId, p.stageIndex);
-      if (typeof p.gold === 'number') this.gold = p.gold;
-      if (p.boosterCounts) this.boosterCounts = { ...this.boosterCounts, ...p.boosterCounts };
-      if (p.winStreak) this.winStreak = { ...p.winStreak };
+      if (integer(openedSlotsCount, this.openedSlotsCount, BOARD_SLOTS_COUNT)) {
+        this.openedSlotsCount = openedSlotsCount;
+        this.syncSlotStatesWithStage(stage);
+        this.checkpointSlots = cloneSlots(this.slots);
+      }
     }
+    if (validStreak(p.winStreak)) this.winStreak = { ...p.winStreak };
+    if (integer(p.lossCount)) this.lossCount = p.lossCount;
+    if (integer(p.cleanWinsInRow)) this.cleanWinsInRow = p.cleanWinsInRow;
+    if (integer(p.dealCountOnLevel)) this.dealCountOnLevel = p.dealCountOnLevel;
+    if (integer(p.mergesTotal)) this.mergesTotal = p.mergesTotal;
+    this.undoStack = [];
+    this.resumeMainCampaign();
   }
 }

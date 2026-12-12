@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { CALENDAR_LEVELS } from '../src/core/data/calendarLevels';
+import { GameMode } from '../src/core/types';
+import { layoutFor } from '../src/present/enamel/layout';
+import { drawMenu, menuTab, type DrawerTab } from '../src/present/menu';
+
+function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true) {
+  const layout = layoutFor(320, 568, { left: 0, top: 82, right: 0, bottom: 28 });
+  const hits: Array<{ id: string; payload: unknown; x: number; y: number; w: number; h: number }> = [];
+  // Capture actual hit registration, including the scale around the panel centre.
+  const noop = () => {};
+  const c = new Proxy(
+    { createLinearGradient: () => ({ addColorStop: noop }) },
+    {
+      get: (target, key) => Reflect.get(target, key) ?? noop,
+    },
+  ) as unknown as CanvasRenderingContext2D;
+  drawMenu(
+    {
+      c,
+      font: '',
+      key: noop,
+      text: noop,
+      choice: noop,
+      sparkle: noop,
+      hit: (id, x, y, w, h, payload) => hits.push({ id, x, y, w, h, payload }),
+    },
+    layout,
+    {
+      snap: { mode: GameMode.MainCampaign, campaignId: 'full' },
+      vibration: true,
+      muted: false,
+      drawerOpen: open,
+      showTitle: lobby,
+      calendarPage: page,
+      completedCalendars: new Set([1]),
+    },
+    blend,
+    tab,
+  );
+  return hits;
+}
+
+describe('Player menu', () => {
+  it('keeps developer resets behind GM and asks before restarting a live board', () => {
+    expect(menuTab('campaign', true, true)).toBe('campaign');
+    const home = targets('campaign', true).map((t) => t.id);
+    expect(home).toContain('btn_vibe');
+    expect(home).toContain('btn_mute');
+    expect(home).not.toContain('jump_stage');
+    expect(home).not.toContain('pick_campaign');
+    expect(targets('retry', true).some((t) => t.id === 'btn_restart')).toBe(false);
+    const pause = targets('settings');
+    expect(pause.some((t) => t.id === 'go_lobby')).toBe(true);
+    expect(pause.some((t) => t.payload === 'retry')).toBe(true);
+    expect(pause.some((t) => t.id === 'btn_restart')).toBe(false);
+    expect(targets('retry').some((t) => t.id === 'btn_restart')).toBe(true);
+  });
+
+  it('opens instructions from settings and returns without restarting a board', () => {
+    expect(targets('settings').some((t) => t.payload === 'help')).toBe(true);
+    const help = targets('help');
+    expect(help.find((t) => t.id === 'drawer_tab')?.payload).toBe('settings');
+    expect(help.some((t) => t.id === 'btn_restart')).toBe(false);
+  });
+
+  it('does not register controls early or while closing', () => {
+    expect(targets('settings', false, 0, 0.4)).toHaveLength(0);
+    expect(targets('calendar', true, 0, 0.9, false)).toHaveLength(0);
+  });
+
+  it('keeps all calendar targets reachable between the capsule and home indicator', () => {
+    const first = targets('calendar', true, 0, 0.75);
+    const second = targets('calendar', true, 1);
+    const days = [...first, ...second].filter((t) => t.id === 'pick_calendar');
+    expect(days.map((t) => t.payload)).toEqual(CALENDAR_LEVELS.map((day) => day.index));
+    for (const hit of [...first, ...second]) {
+      if (hit.w === 320) continue; // outside tap backdrop
+      expect(hit.x).toBeGreaterThan(0);
+      expect(hit.x + hit.w).toBeLessThan(320);
+      expect(hit.y).toBeGreaterThan(82);
+      expect(hit.y + hit.h).toBeLessThan(540);
+    }
+  });
+});

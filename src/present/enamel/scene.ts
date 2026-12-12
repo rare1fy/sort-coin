@@ -247,6 +247,10 @@ export class EnamelTable {
     this.hardware.goals(g, zoom);
   }
 
+  victory(x: number, y: number, size: number, blend: number) {
+    this.hardware.victory(this.overlay, x, y, size, blend);
+  }
+
   visibleLid(i: number) {
     const lid = this.lids[i];
     return lid?.wood.visible || lid?.instanced ? lid.kind : null;

@@ -24,6 +24,15 @@ export interface EnamelLayout extends LayoutMetrics {
   centerY: number;
 }
 
+// The panel and all of its touch targets live between the mini-game capsule
+// and the home indicator, including on compact phones in landscape previews.
+export function menuBounds(L: LayoutMetrics, height: number) {
+  const bottom = Math.min(L.H - 6, L.dockY + L.dockCardSize);
+  const w = Math.min(L.W - 26, 346);
+  const h = Math.min(height, bottom - L.topY - 4);
+  return { x: (L.W - w) / 2, y: (L.topY + bottom - h) / 2, w, h };
+}
+
 // Keep the browser's zoom headroom. Bound both tile memory and resolve
 // bandwidth on the multisampled mini-game canvas, including tablets.
 export function renderScale(w: number, h: number, deviceScale: number, web = false) {
@@ -69,7 +78,8 @@ export function layoutFor(W: number, H: number, safe: SafeArea): EnamelLayout {
   const scale = Math.min((W * 0.975) / (WIDTH * perspective(-HEIGHT / 2)), room / 10.35);
   const trayW = WIDTH * scale;
   const half = HEIGHT / 2;
-  const trayH = (half * cos * perspective(half) + (half * cos + FOOT * sin) * perspective(-half, -FOOT)) * scale;
+  const trayH =
+    (half * cos * perspective(half) + (half * cos + FOOT * sin) * perspective(-half, -FOOT)) * scale;
   const dockCardSize = Math.min(W * 0.16, room * 0.091);
   const dockY = bottom - dockCardSize;
   const head = Math.min(W * 0.253, room * 0.142);

@@ -187,7 +187,7 @@ export class MintAudio {
     const n = Math.min(7, Math.max(1, count));
     for (let i = 0; i < n; i++) {
       const rate = 0.93 + i * 0.052;
-      const delay = 0.12 + i * 0.032; // synced with silky flying coin touchdown!
+      const delay = i * 0.032; // synced with silky flying coin touchdown!
       const g = Math.max(0.32, 0.58 - i * 0.035);
       if (!this.playSample('coin_land', g, rate, delay, 0.035)) {
         this.fallbackTone(1180 * rate, 0.10, 0.08, delay, 'sine');
@@ -208,7 +208,7 @@ export class MintAudio {
     const n = Math.min(5, Math.max(2, Math.ceil(slotCount * 0.7)));
     for (let i = 0; i < n; i++) {
       const rate = 0.95 + i * 0.048;
-      if (!this.playSample('coin_land', playedCascade ? 0.36 : 0.56, rate, 0.17 + i * 0.042, 0.035)) {
+      if (!this.playSample('coin_land', playedCascade ? 0.36 : 0.56, rate, 0.28 + i * 0.032, 0.035)) {
         this.fallbackTone(1100 * rate, 0.08, 0.07, 0.17 + i * 0.042, 'sine');
       }
     }
@@ -218,7 +218,7 @@ export class MintAudio {
    * 4-Phase Pure-ASMR Wave-Ripple Merge Choreography (ZERO musical chords / chimes!):
    * - 0.00..0.19s: 10 silky crisp ceramic-domino/glass-bead `wave_tick` snaps (19ms apart) rising smoothly in brightness (`0.84 -> 1.24`),
    *   locked to one tactile take per wave for a buttery rapid tile-riffle feel.
-   * - 0.35s: Juicy hollow cork/bubble POP + glossy mahjong ceramic snap (`coin_merge_pop`),
+   * - 0.39s: Juicy hollow cork/bubble POP + glossy mahjong ceramic snap (`coin_merge_pop`),
    *   followed +40ms by airy crisp glass-bead & porcelain scatter shimmer (`coin_merge`).
    */
   playMerge(tier: number, isNewTier = false, startDelay = 0): void {
@@ -246,12 +246,12 @@ export class MintAudio {
       }
     }
 
-    // Phase 3 Starburst apex (startDelay + 0.35s): Juicy ASMR bubble-cork POP + mahjong ceramic snap!
+    // Phase 3 Starburst apex (startDelay + 0.39s): Juicy ASMR bubble-cork POP + mahjong ceramic snap!
     const popOk = this.playSample(
       'coin_merge_pop',
       isNewTier ? 0.94 : 0.84,
       Math.min(1.14, 0.98 + ((tier - 1) % 6) * 0.024),
-      startDelay + 0.35,
+      startDelay + 0.39,
       0.025,
     );
     // +40ms airy crisp glass-bead & ceramic scatter shimmer tail
@@ -259,15 +259,15 @@ export class MintAudio {
       'coin_merge',
       isNewTier ? 0.54 : 0.42,
       Math.min(1.15, tierShift),
-      startDelay + 0.39,
+      startDelay + 0.43,
       0.03,
     );
     // Extra crisp tactile poker-chip cascade sparkle when unlocking a brand-new highest coin tier
     if (isNewTier) {
-      this.playSample('deal_cascade', 0.30, 1.22, startDelay + 0.43, 0.025);
+      this.playSample('deal_cascade', 0.30, 1.22, startDelay + 0.47, 0.025);
     }
     if (!popOk && !sparkleOk) {
-      this.fallbackTone(420, 0.09, 0.045, startDelay + 0.35, 'triangle');
+      this.fallbackTone(420, 0.09, 0.045, startDelay + 0.39, 'triangle');
     }
   }
 
@@ -311,8 +311,8 @@ export class MintAudio {
   playBooster(kind: 'shuffle' | 'hammer' | 'freemove' | 'reverse' | 'undo' | 'rent'): void {
     if (kind === 'hammer') {
       // Timed right on the downward gavel smash impact (0.14s)!
-      if (!this.playSample('hammer_smash', 1.0, 1.0, 0.12, 0.04)) {
-        this.fallbackTone(140, 0.22, 0.16, 0.12, 'triangle');
+      if (!this.playSample('hammer_smash', 1.0, 1.0, 0.17, 0.04)) {
+        this.fallbackTone(140, 0.22, 0.16, 0.17, 'triangle');
       }
     } else if (kind === 'shuffle') {
       if (!this.playSample('deal_cascade', 0.92, 1.12, 0, 0.04)) {

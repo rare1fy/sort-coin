@@ -3,8 +3,8 @@ import { MintAudio } from './audio/sfx';
 import { CALENDAR_LEVELS } from './core/data/calendarLevels';
 import { GAME_CONFIG } from './core/data/configData';
 import { PocketSortEngine, type SerializedProgress } from './core/engine';
-import { boosterBlock, boosterPrice, validBoosterTarget, validMoveSpace } from './core/boosters';
-import { isCoinAllowedInSlot } from './core/hintAndStuck';
+import { boosterBlock, boosterPrice } from './core/boosters';
+import { TableControls, validTargets } from './controls';
 import {
   BoosterType,
   SlotState,
@@ -14,13 +14,15 @@ import {
   type GameEvent,
   type MoveHintResult,
 } from './core/types';
-import { G, HAS_DOM, initPlatform } from './platform/index';
-import { TableView, type ToastBanner } from './present/view2d';
+import { G, HAS_DOM, initPlatform, VIBE } from './platform/index';
+import { calendarsPerPage, GM, type DrawerTab } from './present/menu';
+import { TableView, type HitRegion2D, type ToastBanner } from './present/view2d';
 
 const SAVE_KEY = 'pocket_sort_mint_v1';
 
 interface StoredSave {
   muted: boolean;
+  vibration: boolean;
   progress: SerializedProgress;
 }
 
@@ -31,8 +33,9 @@ function bootstrap(): void {
 
   let showTitle = true;
   let drawerOpen = false;
-  let drawerTab: 'campaign' | 'calendar' = 'campaign';
+  let drawerTab: DrawerTab = 'settings';
   let calendarPage = 0;
+  let preview = GM;
 
   // Load saved progress
   try {
@@ -40,6 +43,7 @@ function bootstrap(): void {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StoredSave>;
       if (typeof parsed.muted === 'boolean') audio.muted = parsed.muted;
+      if (typeof parsed.vibration === 'boolean') VIBE.on = parsed.vibration;
       if (parsed.progress) engine.importProgress(parsed.progress);
     }
   } catch {
@@ -56,10 +60,12 @@ function bootstrap(): void {
     const stageParam = qs.get('stage');
 
     if (modeParam === 'calendar' || calParam !== null) {
+      preview = true;
       const idx = Math.max(1, Math.min(CALENDAR_LEVELS.length, parseInt(calParam || '1', 10) || 1));
       engine.startCalendarLevel(idx);
       showTitle = false;
     } else if (campParam || stageParam !== null) {
+      preview = true;
       const cid = campParam || engine.campaignId;
       const stg = Math.max(0, parseInt(stageParam || '0', 10) || 0);
       engine.startMainCampaign(cid, stg);
@@ -68,9 +74,12 @@ function bootstrap(): void {
   }
 
   const persist = () => {
+    // Preview links, QA board jumps and GM sessions never replace the player's save.
+    if (preview) return;
     try {
       const data: StoredSave = {
         muted: audio.muted,
+        vibration: VIBE.on,
         progress: engine.exportProgress(),
       };
       plat.writeStore(SAVE_KEY, JSON.stringify(data));
@@ -100,67 +109,68 @@ function bootstrap(): void {
   let toast: (ToastBanner & { timer: number; dur: number }) | null = null;
   let activeHint: MoveHintResult | null = null;
   let idleTime = 0;
-  let dealPointerDown = false;
   let dealKeyDown = false;
   let purchase: BoosterType = BoosterType.None;
   let current: EngineSnapshot;
   let lease: EngineSnapshot['slots'][number] | undefined;
   let lastTool = BoosterType.None,
     lastUse = -Infinity;
-  let pointer: number | null = null;
 
   const showToast = (text: string, subText?: string, color = '#ffe878', dur = 2.0) => {
     toast = { text, subText, color, alpha: 1, yOff: 0, age: 0, timer: 0, dur };
   };
 
-  const computeValidTargets = (snap: EngineSnapshot): Set<number> => {
-    const out = new Set<number>();
-    if (snap.selectedSlot === null || !snap.selectedRange) {
-      if (snap.activeBooster !== BoosterType.None)
-        for (const s of snap.slots) if (validBoosterTarget(snap.activeBooster, s, snap.slots)) out.add(s.index);
-      return out;
+  let lastMerge = -Infinity;
+  view.onImpact = (kind: 'land' | 'merge', value: number) => {
+    if (showTitle) return;
+    if (kind === 'land') {
+      audio.playMove(value);
+      plat.vibrate('light');
+    } else {
+      // A shuffle can produce many simultaneous waves. One sound covers the chord.
+      const now = plat.now();
+      if (now - lastMerge < 100) return;
+      lastMerge = now;
+      audio.playMerge(value, current.mode === GameMode.CalendarSingle || value === current.lastOpenedTier);
+      plat.vibrate('medium');
     }
-    const srcSlot = snap.slots[snap.selectedSlot];
-    const srcCoin = srcSlot?.coins[snap.selectedRange.end];
-    if (!srcCoin) return out;
-    const isFreeMove = snap.activeBooster === BoosterType.FreeMove;
+  };
 
-    for (const s of snap.slots) {
-      if (!validMoveSpace(srcSlot, snap.selectedRange, s, isFreeMove)) continue;
-      if (isFreeMove) {
-        out.add(s.index);
-      } else if (isCoinAllowedInSlot(s, srcCoin.type, srcCoin.tier) && engine.isTargetSlotSuitable(s, srcCoin)) {
-        out.add(s.index);
-      }
-    }
-    return out;
+  let promotion = '';
+  let rewardGold = 0;
+  view.onFinale = (kind) => {
+    if (showTitle) return;
+    if (kind === 'fail') audio.playError();
+    else audio.playVictory();
+    plat.vibrate('heavy');
+    if (kind === 'level') {
+      showToast(
+        promotion || '进入第 ' + current.playerLevel + ' 关',
+        rewardGold ? '已保存进度   +' + rewardGold + ' 金币' : undefined,
+        '#ffe278',
+        1.85,
+      );
+    } else toast = null;
+    rewardGold = 0;
+    promotion = '';
   };
 
   const handleEngineEvents = (events: GameEvent[]) => {
-    const hasArrival = events.some((e) => e.type === 'move' || e.type === 'deal');
     for (const ev of events) {
       if (ev.type === 'select') {
         audio.playSelect(ev.range.end - ev.range.start + 1);
         plat.vibrate('light');
       } else if (ev.type === 'deselect') {
         audio.playDeselect();
-      } else if (ev.type === 'move') {
-        audio.playMove(ev.movedUids.length);
-        plat.vibrate('light');
       } else if (ev.type === 'merge') {
-        audio.playMerge(ev.toTier, ev.isNewTier, hasArrival ? 0.27 : 0);
-        plat.vibrate(ev.isNewTier ? 'heavy' : 'medium');
         if (ev.isNewTier) {
-          showToast(`铸造新币阶 T${ev.toTier}!`, '更高面值筹码币已入桌', '#ffe578', 2.2);
+          showToast('合成了 ' + ev.toTier + ' 号新币', undefined, '#ffe578', 1.45);
         }
-      } else if (ev.type === 'slot_complete') {
-        audio.playMerge(ev.tier, true);
-        plat.vibrate('medium');
       } else if (ev.type === 'deal') {
         audio.playDeal(ev.dealtSlots.length);
         plat.vibrate('light');
         if (ev.isHardDeal) {
-          showToast('高压发币!', '稳住节奏，优先凑齐 10 枚合成', '#ff9678', 1.8);
+          showToast('这次多发了几枚，先凑齐同色币', undefined, '#ffcd8e', 1.65);
         }
       } else if (ev.type === 'mechanic_hit') {
         audio.playMechanicBreak(ev.kind);
@@ -168,34 +178,22 @@ function bootstrap(): void {
       } else if (ev.type === 'slot_unlocked') {
         audio.playSlotUnlock();
         plat.vibrate('medium');
-        showToast(
-          `开启第 ${ev.slotIndex + 1} 号槽!`,
-          ev.auto ? '随关卡自动免费开启' : '新槽位已就绪',
-          '#72ff9e',
-          1.8,
-        );
+        if (!ev.auto) showToast('新币槽已开启', undefined, '#a2ffc9', 1.25);
       } else if (ev.type === 'level_up') {
-        audio.playVictory();
-        plat.vibrate('heavy');
-        showToast(`晋升第 ${ev.newLevel} 关!`, `检查点已保存 · +${ev.rewardGold} 金币`, '#ffe278', 2.4);
+        promotion = '进入第 ' + ev.newLevel + ' 关';
+        rewardGold += ev.rewardGold;
       } else if (ev.type === 'board_change') {
-        audio.playVictory();
-        plat.vibrate('heavy');
-        showToast(
-          `进入第 ${ev.newBoardIndex + 1} 号新盘!`,
-          `新币阶窗口 T${ev.firstTier}~T${ev.lastTier} · +350 金币`,
-          '#ffe680',
-          2.8,
-        );
+        promotion = '解锁第 ' + (ev.newBoardIndex + 1) + ' 个币盘';
+        rewardGold += 350;
       } else if (ev.type === 'win_streak_reward') {
         audio.playSlotUnlock();
         const desc =
           ev.rewardType === WinStreakRewardType.RainbowCoin
-            ? '空投 1 枚全能彩虹币'
+            ? '获得 1 枚彩虹币'
             : ev.rewardType === WinStreakRewardType.HighTierCoin
-              ? `空投高阶币 T${ev.tier ?? ''}`
-              : `连胜奖池 +${ev.amount} 金币`;
-        showToast('连胜奖励!', desc, '#ffe478', 2.2);
+              ? `获得 1 枚 ${ev.tier ?? ''} 号币`
+              : `获得 ${ev.amount} 金币`;
+        showToast('连胜奖励', desc, '#ffe478', 2.2);
       } else if (ev.type === 'booster_used') {
         const map: Partial<Record<BoosterType, 'shuffle' | 'hammer' | 'freemove' | 'reverse' | 'undo' | 'rent'>> = {
           [BoosterType.Shuffle]: 'shuffle',
@@ -209,16 +207,17 @@ function bootstrap(): void {
         lastTool = ev.booster;
         lastUse = plat.now();
         plat.vibrate('medium');
-      } else if (ev.type === 'calendar_win') {
-        audio.playVictory();
-        plat.vibrate('heavy');
-      } else if (ev.type === 'calendar_fail' || ev.type === 'no_more_moves') {
-        audio.playError();
-        plat.vibrate('heavy');
+      } else if (ev.type === 'calendar_win' || ev.type === 'calendar_fail' || ev.type === 'no_more_moves') {
+        toast = null;
       } else if (ev.type === 'mistake') {
         audio.playError();
-        if (engine.activeBooster !== BoosterType.None) {
+        if (ev.reason === 'no_space_to_deal') showToast('币槽已满，先挪出空位', undefined, '#ffd085', 1.3);
+        else if (ev.reason === 'not_enough_gold')
+          showToast('金币不足，合成硬币可以赚取金币', undefined, '#ffd085', 1.4);
+        else if (ev.reason === 'blocked_edge') showToast('先解开最前面的障碍', undefined, '#ffd085', 1.25);
+        else if (engine.activeBooster !== BoosterType.None) {
           const reasons: Record<string, string> = {
+            hammer_incomplete: '剩余同色币不足 10 枚',
             hidden_uncovered: '隐藏币还不能移动',
             group_no_space: '目标槽放不下整组硬币',
             cage_deadlock: '牢笼和钥匙不能放在同一槽',
@@ -229,16 +228,23 @@ function bootstrap(): void {
         }
         plat.vibrate('light');
       } else if (ev.type === 'checkpoint_simplified') {
-        showToast('检查点自动减压!', `连续失败触发智能清障（${ev.simplifiedSlots.length} 槽减轻）`, '#72ff9e', 2.4);
+        showToast('已帮你腾出一些空间', '这次从更轻松的盘面开始', '#a2ffc9', 1.75);
       }
     }
   };
 
   const syncAll = (events = engine.drainEvents()) => {
+    if (!current || current.slots !== engine.slots || current.mode !== engine.mode || showTitle) {
+      lastTool = BoosterType.None;
+      toast = null;
+      idleTime = 0;
+      promotion = '';
+      rewardGold = 0;
+    }
     current = engine.getSnapshot();
     lease = current.slots.find((s) => s.state === SlotState.RentOpened);
     handleEngineEvents(events);
-    view.setValidTargetSlots(computeValidTargets(current));
+    view.setValidTargetSlots(validTargets(engine, current));
     view.sync(current, events);
     if (events.length > 0 || current.activeBooster !== BoosterType.None || activeHint) {
       idleTime = 0;
@@ -248,10 +254,11 @@ function bootstrap(): void {
     }
   };
 
+  const toolReady = (type: BoosterType) => type !== lastTool || plat.now() - lastUse >= 280;
   const useTool = (type: BoosterType, confirmed = false) => {
     if (type !== BoosterType.None && type !== engine.activeBooster) {
       // Ignore overlapping taps on an immediate action while it rebounds.
-      if (type === lastTool && plat.now() - lastUse < 280) return;
+      if (!toolReady(type)) return;
       view.pushTool(type);
       const reason = boosterBlock(current, type);
       const empty = (current.boosterCounts[type] ?? 0) <= 0;
@@ -283,204 +290,229 @@ function bootstrap(): void {
   // Initial sync
   syncAll();
 
-  // Resize handler
+  const playable = () =>
+    !showTitle &&
+    !drawerOpen &&
+    !purchase &&
+    (engine.mode === GameMode.MainCampaign ? !engine.isNoMoreMoves : engine.calendarStatus === 'playing');
+
+  const openCalendar = () => {
+    const next = CALENDAR_LEVELS.find((level) => !engine.completedCalendars.has(level.index));
+    const index = engine.mode === GameMode.CalendarSingle ? engine.calendarIndex : (next?.index ?? 1);
+    calendarPage = Math.floor((index - 1) / calendarsPerPage);
+    drawerTab = 'calendar';
+    drawerOpen = true;
+  };
+
+  const runButton = (hit: HitRegion2D) => {
+    if (purchase) {
+      const buy = purchase;
+      if (hit.id === 'buy_tool' && hit.payload === buy) {
+        purchase = BoosterType.None;
+        useTool(buy, true);
+      } else if (hit.id === 'cancel_tool') purchase = BoosterType.None;
+      return;
+    }
+    if (hit.id === 'buy_tool' || hit.id === 'cancel_tool') return;
+    if ((hit.id === 'booster' || hit.id === 'btn_hint') && !playable()) return;
+    if (hit.id !== 'drawer_noop') audio.playButton();
+    switch (hit.id) {
+      case 'title_start_main':
+        showTitle = false;
+        engine.resumeMainCampaign();
+        syncAll();
+        return;
+      case 'title_start_calendar':
+        showTitle = false;
+        engine.startCalendarLevel(engine.calendarIndex || 1);
+        syncAll();
+        return;
+      case 'title_demo_lategame':
+        if (!GM) return;
+        showTitle = false;
+        drawerOpen = false;
+        engine.startMainCampaign('full', 151);
+        engine.deal();
+        syncAll();
+        showToast('高阶机关体验!', 'Stage 152 · 帘幕 / 隐藏币 / 冰封已开启', '#ffe278', 2.2);
+        return;
+      case 'go_lobby':
+        drawerOpen = false;
+        showTitle = true;
+        engine.resumeMainCampaign();
+        toast = null;
+        syncAll();
+        persist();
+        return;
+      case 'open_drawer':
+        drawerOpen = true;
+        drawerTab = 'settings';
+        persist();
+        return;
+      case 'open_drawer_camp':
+        if (!GM) return;
+        drawerOpen = true;
+        drawerTab = 'campaign';
+        return;
+      case 'open_drawer_cal':
+        openCalendar();
+        return;
+      case 'close_drawer':
+        drawerOpen = false;
+        return;
+      case 'drawer_tab':
+        if (hit.payload === 'campaign' && !GM) return;
+        if (hit.payload === 'calendar') openCalendar();
+        else drawerTab = hit.payload;
+        return;
+      case 'cal_page':
+        calendarPage = hit.payload;
+        return;
+      case 'pick_campaign':
+        if (!GM) return;
+        drawerOpen = false;
+        showTitle = false;
+        engine.startMainCampaign(hit.payload, 0);
+        syncAll();
+        showToast('已切换进度表', '当前开始第 1 关', '#ffe278', 1.6);
+        return;
+      case 'jump_stage':
+        if (!GM) return;
+        drawerOpen = false;
+        showTitle = false;
+        engine.startMainCampaign(engine.campaignId, hit.payload);
+        syncAll();
+        showToast(
+          `Stage ${hit.payload + 1}`,
+          `第 ${engine.playerLevel} 关 · T${engine.firstOpenedTier}~T${engine.lastOpenedTier}`,
+          '#ffe278',
+          1.8,
+        );
+        return;
+      case 'pick_calendar':
+        drawerOpen = false;
+        showTitle = false;
+        engine.startCalendarLevel(hit.payload);
+        syncAll();
+        return;
+      case 'switch_main':
+        showTitle = drawerOpen = false;
+        engine.resumeMainCampaign();
+        syncAll();
+        return;
+      case 'booster':
+        useTool(hit.payload as BoosterType);
+        return;
+      case 'btn_hint': {
+        if (engine.activeBooster !== BoosterType.None) {
+          showToast('请点选亮起的币槽，或再次点道具取消');
+          return;
+        }
+        const h = engine.getHint();
+        activeHint = h.kind === 'none' ? null : h;
+        view.setHintSlots(h.kind === 'move' ? [h.sourceSlot, h.targetSlot] : null);
+        if (h.kind === 'deal') {
+          view.hintDeal();
+          showToast('按下发币，补充新硬币', undefined, '#ffe578', 1.4);
+        } else if (h.kind === 'none') {
+          showToast(
+            '暂时没有合适的移动',
+            current.mode === GameMode.CalendarSingle ? '试试撤销或使用其他道具' : '可以发币或使用道具',
+            '#ffe578',
+            1.5,
+          );
+        }
+        return;
+      }
+      case 'btn_restart':
+      case 'btn_checkpoint_retry':
+        drawerOpen = false;
+        engine.restartFromCheckpoint();
+        syncAll();
+        persist();
+        return;
+      case 'cal_revive':
+        engine.reviveCalendarLevel();
+        syncAll();
+        return;
+      case 'cal_next':
+        if (engine.calendarIndex < CALENDAR_LEVELS.length) {
+          engine.startCalendarLevel(engine.calendarIndex + 1);
+          syncAll();
+        } else openCalendar();
+        return;
+      case 'btn_vibe':
+        VIBE.on = !VIBE.on;
+        if (VIBE.on) plat.vibrate('light');
+        persist();
+        return;
+      case 'btn_mute':
+        audio.muted = !audio.muted;
+        persist();
+        return;
+      default:
+        return;
+    }
+  };
+
+  const controls = new TableControls(engine, view, {
+    snapshot: () => current,
+    playing: playable,
+    sync: syncAll,
+    button: runButton,
+    toolReady,
+    useTool,
+    pressDeal: () => {
+      audio.playDealPress();
+      plat.vibrate('light');
+    },
+    deal: () => {
+      if (current.canDeal) view.pressDealButton();
+      engine.deal();
+      syncAll();
+    },
+  });
+
+  const cancelInput = () => {
+    controls.cancel();
+    dealKeyDown = false;
+    view.setDealHeld(false, true);
+  };
+
   plat.onResize((w, h, nextDpr) => {
+    cancelInput();
     cssW = w;
     cssH = h;
     view.resize(cssW, cssH, nextDpr, plat.safeArea());
   });
 
-  // Pointer routing (supports tactile plunger press-down & spring release!)
   plat.onPointer((type, pt) => {
-    if (type === 'up' || type === 'cancel') {
-      if (pointer !== pt.id) return;
-      pointer = null;
-      if (dealPointerDown) {
-        dealPointerDown = false;
-        view.setDealHeld(false);
-        if (
-          type === 'up' &&
-          !showTitle &&
-          !drawerOpen &&
-          !purchase &&
-          engine.mode === GameMode.MainCampaign &&
-          !engine.isNoMoreMoves &&
-          view.pickBoard(pt.x, pt.y, current, false)?.kind === 'deal_button'
-        ) {
-          view.pressDealButton();
-          engine.deal();
-          syncAll();
-        }
-      }
-      return;
-    }
-    if (type !== 'down' || pointer !== null || dealKeyDown) return;
-    pointer = pt.id;
-    audio.unlock();
-    idleTime = 0;
-
-    const hit = view.hitTest(pt.x, pt.y);
-    if (purchase) {
-      const buy = purchase;
-      if (hit?.id === 'buy_tool' && hit.payload === buy) {
-        purchase = BoosterType.None;
-        useTool(buy, true);
-      } else if (hit?.id === 'cancel_tool') purchase = BoosterType.None;
-      return;
-    }
-    if (hit?.id === 'buy_tool' || hit?.id === 'cancel_tool') return;
-    if (hit) {
-      if (hit.id !== 'drawer_noop') audio.playButton();
-      switch (hit.id) {
-        case 'title_start_main':
-          showTitle = false;
-          syncAll();
-          return;
-        case 'title_start_calendar':
-          showTitle = false;
-          engine.startCalendarLevel(engine.calendarIndex || 1);
-          syncAll();
-          return;
-        case 'title_demo_lategame':
-          showTitle = false;
-          drawerOpen = false;
-          engine.startMainCampaign('full', 151);
-          engine.deal();
-          syncAll();
-          showToast('高阶机关体验!', 'Stage 152 · 帘幕 / 隐藏币 / 冰封已开启', '#ffe278', 2.2);
-          return;
-        case 'go_lobby':
-          drawerOpen = false;
-          showTitle = true;
-          return;
-        case 'open_drawer':
-          drawerOpen = true;
-          drawerTab = engine.mode === GameMode.CalendarSingle ? 'calendar' : 'campaign';
-          return;
-        case 'open_drawer_camp':
-          drawerOpen = true;
-          drawerTab = 'campaign';
-          return;
-        case 'open_drawer_cal':
-          drawerOpen = true;
-          drawerTab = 'calendar';
-          return;
-        case 'close_drawer':
-          drawerOpen = false;
-          return;
-        case 'drawer_tab':
-          drawerTab = hit.payload;
-          return;
-        case 'cal_page':
-          calendarPage = hit.payload;
-          return;
-        case 'pick_campaign':
-          drawerOpen = false;
-          showTitle = false;
-          engine.startMainCampaign(hit.payload, 0);
-          syncAll();
-          showToast('已切换进度表', '当前开始第 1 关', '#ffe278', 1.6);
-          return;
-        case 'jump_stage':
-          drawerOpen = false;
-          showTitle = false;
-          engine.startMainCampaign(engine.campaignId, hit.payload);
-          syncAll();
-          showToast(
-            `Stage ${hit.payload + 1}`,
-            `第 ${engine.playerLevel} 关 · T${engine.firstOpenedTier}~T${engine.lastOpenedTier}`,
-            '#ffe278',
-            1.8,
-          );
-          return;
-        case 'pick_calendar':
-          drawerOpen = false;
-          showTitle = false;
-          engine.startCalendarLevel(hit.payload);
-          syncAll();
-          return;
-        case 'switch_main':
-          engine.startMainCampaign(engine.campaignId, engine.stageIndex);
-          syncAll();
-          return;
-        case 'booster':
-          useTool(hit.payload as BoosterType);
-          return;
-        case 'btn_hint': {
-          if (engine.activeBooster !== BoosterType.None) {
-            showToast('请点选亮起的币槽，或再次点道具取消');
-            return;
-          }
-          const h = engine.getHint();
-          activeHint = h.kind === 'none' ? null : h;
-          view.setHintSlots(h.kind === 'move' ? [h.sourceSlot, h.targetSlot] : null);
-          if (h.kind === 'none') {
-            showToast('暂无更优提示', '可按下实体发币按钮或使用道具', '#ffe578', 1.5);
-          }
-          return;
-        }
-        case 'btn_restart':
-        case 'btn_checkpoint_retry':
-          engine.restartFromCheckpoint();
-          syncAll();
-          return;
-        case 'cal_revive':
-          engine.reviveCalendarLevel();
-          syncAll();
-          return;
-        case 'cal_next':
-          if (engine.calendarIndex < CALENDAR_LEVELS.length) {
-            engine.startCalendarLevel(engine.calendarIndex + 1);
-            syncAll();
-          } else {
-            drawerOpen = true;
-            drawerTab = 'calendar';
-          }
-          return;
-        case 'btn_mute':
-          audio.muted = !audio.muted;
-          persist();
-          return;
-        default:
-          return;
+    if (type === 'down') {
+      if (controls.busy || dealKeyDown || (pt.raw?.button != null && pt.raw.button !== 0)) return;
+      audio.unlock();
+      idleTime = 0;
+    } else if (!controls.busy) return;
+    if (type === 'down' && pt.raw?.pointerId != null) {
+      try {
+        plat.canvas.setPointerCapture?.(pt.raw.pointerId);
+      } catch {
+        /* Native mini game surfaces handle capture themselves. */
       }
     }
-
-    // Block board clicks while title or modal is open
-    if (showTitle || drawerOpen) return;
-    if (engine.mode === GameMode.MainCampaign && engine.isNoMoreMoves) return;
-    if (engine.mode === GameMode.CalendarSingle && engine.calendarStatus !== 'playing') return;
-
-    const snap = current;
-    const preferCoinPick = engine.activeBooster === BoosterType.FreeMove;
-    const picked = view.pickBoard(pt.x, pt.y, snap, preferCoinPick);
-    if (!picked) {
-      if (engine.selectedSlot !== null) {
-        engine.tapSlot(engine.selectedSlot);
-        syncAll();
-      }
-      return;
-    }
-
-    if (picked.kind === 'deal_button') {
-      if (engine.activeBooster !== BoosterType.None) {
-        useTool(BoosterType.None);
-        return;
-      }
-      dealPointerDown = true;
-      view.setDealHeld(true);
-      audio.playDealPress();
-      plat.vibrate('light');
-    } else if (picked.isQuickRent) {
-      useTool(BoosterType.RentSlot);
-    } else {
-      engine.tapSlot(picked.slotIndex, picked.coinIdx);
-      syncAll();
-    }
+    if (type === 'move' && pt.raw?.pointerType === 'mouse' && pt.raw.buttons === 0) type = 'cancel';
+    controls.pointer(type, pt);
   });
 
   // Keyboard shortcuts on desktop (Space holds plunger down, releases to deal!)
   plat.onKey((type, code) => {
+    if (controls.busy || (dealKeyDown && code !== 'Space')) {
+      if (type === 'down' && code === 'Escape') cancelInput();
+      return;
+    }
+    if (drawerOpen && code === 'Escape' && type === 'down') {
+      drawerOpen = false;
+      return;
+    }
     if (showTitle) return;
     if (purchase) {
       if (type === 'down' && code === 'Escape') purchase = BoosterType.None;
@@ -491,7 +523,6 @@ function bootstrap(): void {
         type === 'down' &&
         !dealKeyDown &&
         !drawerOpen &&
-        pointer === null &&
         engine.mode === GameMode.MainCampaign &&
         !engine.isNoMoreMoves &&
         engine.activeBooster === BoosterType.None
@@ -504,27 +535,27 @@ function bootstrap(): void {
         dealKeyDown = false;
         view.setDealHeld(false);
         if (!drawerOpen && engine.mode === GameMode.MainCampaign && !engine.isNoMoreMoves) {
-          view.pressDealButton();
+          if (current.canDeal) view.pressDealButton();
           engine.deal();
           syncAll();
         }
       }
       return;
     }
-    if (type !== 'down') return;
+    if (type !== 'down' || !playable()) return;
     audio.unlock();
-    if (code === 'KeyH' && !drawerOpen && engine.activeBooster === BoosterType.None) {
+    if (code === 'KeyH' && engine.activeBooster === BoosterType.None) {
       const h = engine.getHint();
       activeHint = h.kind === 'none' ? null : h;
+      if (h.kind === 'deal') view.hintDeal();
       view.setHintSlots(h.kind === 'move' ? [h.sourceSlot, h.targetSlot] : null);
-    } else if (code === 'KeyZ' && !drawerOpen && engine.mode === GameMode.CalendarSingle) {
+    } else if (code === 'KeyZ' && engine.mode === GameMode.CalendarSingle) {
       useTool(BoosterType.Undo);
-    } else if (code === 'KeyR' && !drawerOpen) {
-      engine.restartFromCheckpoint();
-      syncAll();
+    } else if (code === 'KeyR') {
+      drawerOpen = true;
+      drawerTab = 'retry';
     } else if (code === 'Escape') {
-      if (drawerOpen) drawerOpen = false;
-      else if (engine.activeBooster !== BoosterType.None) {
+      if (engine.activeBooster !== BoosterType.None || engine.selectedSlot !== null) {
         engine.activateBooster(BoosterType.None);
         syncAll();
       }
@@ -532,6 +563,15 @@ function bootstrap(): void {
   });
 
   // QA verification handle (compatible with tools/verify-screens.mjs)
+  const resetQa = () => {
+    preview = true;
+    cancelInput();
+    purchase = BoosterType.None;
+    activeHint = null;
+    view.setHintSlots(null);
+    toast = null;
+    idleTime = 0;
+  };
   G.__POCKET_SORT_QA__ = {
     isReady: () => view.isReady(),
     renderer: view.rendererKind,
@@ -539,25 +579,36 @@ function bootstrap(): void {
       showTitle,
       drawerOpen,
       drawerTab,
+      calendarPage,
+      muted: audio.muted,
+      vibration: VIBE.on,
+      pressing: controls.busy,
       purchase,
       snap: engine.getSnapshot(),
       activeHint,
     }),
     goLobby: () => {
+      resetQa();
       drawerOpen = false;
       showTitle = true;
+      engine.resumeMainCampaign();
+      syncAll();
     },
     startMain: () => {
+      resetQa();
       drawerOpen = false;
       showTitle = false;
+      engine.resumeMainCampaign();
       syncAll();
     },
     tapSlot: (slotIndex: number, coinIdx?: number) => {
+      cancelInput();
       const ok = engine.tapSlot(slotIndex, coinIdx);
       syncAll();
       return ok;
     },
     deal: () => {
+      cancelInput();
       audio.playDealPress();
       view.pressDealButton();
       const ok = engine.deal();
@@ -568,26 +619,30 @@ function bootstrap(): void {
       view.setDealHeld(held, instant);
     },
     booster: (b: BoosterType) => {
+      cancelInput();
       const ok = engine.activateBooster(b);
       syncAll();
       return ok;
     },
     openCalendar: (idx: number) => {
+      resetQa();
       showTitle = false;
       drawerOpen = false;
       engine.startCalendarLevel(idx);
       syncAll();
     },
     openCampaign: (cid: string, stage: number) => {
+      resetQa();
       showTitle = false;
       drawerOpen = false;
       engine.startMainCampaign(cid, stage);
       syncAll();
     },
-    openDrawer: (tab: 'campaign' | 'calendar' = 'campaign') => {
+    openDrawer: (tab: DrawerTab = 'settings') => {
+      resetQa();
       showTitle = false;
       drawerOpen = true;
-      drawerTab = tab;
+      drawerTab = tab === 'campaign' && !GM ? 'settings' : tab;
     },
     showToast: (text: string, subText?: string) => {
       showToast(text, subText);
@@ -597,33 +652,53 @@ function bootstrap(): void {
     },
   };
 
-  const resume = () => {
-    pointer = null;
-    dealPointerDown = dealKeyDown = false;
-    view.setDealHeld(false, true);
-    prevTime = plat.now();
-  };
-
   // Main render loop
   let prevTime = plat.now();
   let clock = 0;
-  if (typeof wx !== 'undefined') wx.onShow?.(resume);
-  else if (typeof tt !== 'undefined') tt.onShow?.(resume);
-  else if (HAS_DOM) window.addEventListener('blur', resume);
+  let suspended = false;
+  const pause = () => {
+    if (suspended) return;
+    suspended = true;
+    cancelInput();
+    persist();
+  };
+  const resume = () => {
+    cancelInput();
+    suspended = false;
+    prevTime = plat.now();
+  };
+  const mini = typeof wx !== 'undefined' ? wx : typeof tt !== 'undefined' ? tt : null;
+  if (mini) {
+    mini.onHide?.(pause);
+    mini.onShow?.(resume);
+  } else if (HAS_DOM) {
+    window.addEventListener('blur', cancelInput);
+    plat.canvas.addEventListener?.('lostpointercapture', (event) =>
+      controls.pointer('cancel', { id: event.pointerId, x: 0, y: 0 }),
+    );
+    window.addEventListener('pagehide', pause);
+    window.addEventListener('pageshow', resume);
+    document.addEventListener('visibilitychange', () => (document.hidden ? pause() : resume()));
+  }
 
   const frame = (now: number) => {
     plat.raf(frame);
+    if (suspended) return;
     const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
     prevTime = now;
     clock += dt;
 
     if (!showTitle && !drawerOpen && !purchase) {
+      const leaseBucket = lease ? Math.ceil(lease.rentTimeLeft / 10) : 0;
       engine.tick(dt);
       const tickEvs = engine.drainEvents();
       // Slots are shared with the engine. Refresh derived goals, target
       // masks and inventory only on mutations, including a silent expiry.
-      if (tickEvs.length || (lease && lease.state !== SlotState.RentOpened)) syncAll(tickEvs);
-      else current.timeLeft = engine.timeLeft;
+      if (lease && Math.ceil(lease.rentTimeLeft / 10) !== leaseBucket) persist();
+      if (tickEvs.length || (lease && lease.state !== SlotState.RentOpened)) {
+        if (!playable()) controls.cancel();
+        syncAll(tickEvs);
+      } else current.timeLeft = engine.timeLeft;
 
       // Idle auto-hint (exact MoveHintConfig IdleDelaySecondsByLevel)
       const hintCfg = GAME_CONFIG.moveHint;
@@ -631,6 +706,7 @@ function bootstrap(): void {
         !current.isNoMoreMoves &&
         (current.mode !== GameMode.CalendarSingle || current.calendarStatus === 'playing') &&
         hintCfg.enabled &&
+        !controls.busy &&
         !activeHint &&
         engine.selectedSlot === null &&
         engine.activeBooster === BoosterType.None
@@ -643,6 +719,7 @@ function bootstrap(): void {
           idleTime = 0;
           if (h.kind !== 'none') {
             activeHint = h;
+            if (h.kind === 'deal') view.hintDeal();
             view.setHintSlots(h.kind === 'move' ? [h.sourceSlot, h.targetSlot] : null);
           }
         }
@@ -656,8 +733,8 @@ function bootstrap(): void {
       if (u >= 1) {
         toast = null;
       } else {
-        toast.alpha = u < 0.12 ? u / 0.12 : u > 0.78 ? (1 - u) / 0.22 : 1;
-        toast.yOff = -Math.min(1, u * 3) * 10;
+        toast.alpha = Math.min(1, toast.timer / 0.115, (toast.dur - toast.timer) / 0.155);
+        toast.yOff = -Math.min(1, toast.timer / 0.14) * 10;
       }
     }
 
@@ -670,6 +747,7 @@ function bootstrap(): void {
     view.render({
       snap,
       muted: audio.muted,
+      vibration: VIBE.on,
       showTitle,
       drawerOpen,
       drawerTab,

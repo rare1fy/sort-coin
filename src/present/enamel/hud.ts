@@ -6,6 +6,7 @@ import type { EnamelTable } from './scene';
 import { goalSeat, toolNames, type Goal } from './rack';
 import { boosterPackSize, boosterPrice } from '../../core/boosters';
 import { project, unproject, slotX, slotY, LENGTH, WELL, type EnamelLayout } from './layout';
+import { drawMenu, drawLobby, type DrawerTab } from '../menu';
 
 type Rect = LayoutMetrics['slotRects'][number];
 
@@ -47,9 +48,9 @@ function pocketPath(c: Context, L: EnamelLayout, slot: number, height?: number) 
 
 export class EnamelHud {
   constructor(
-    private c: Context,
-    private font: string,
-    private hit: (id: string, x: number, y: number, w: number, h: number, payload?: unknown) => void,
+    readonly c: Context,
+    readonly font: string,
+    readonly hit: (id: string, x: number, y: number, w: number, h: number, payload?: unknown) => void,
     private icon: (
       name: Casino2DSpriteKey,
       x: number,
@@ -61,7 +62,7 @@ export class EnamelHud {
     ) => void,
   ) {}
 
-  private text(t: string, x: number, y: number, size: number, color = ink, width = 400) {
+  text(t: string, x: number, y: number, size: number, color = ink, width = 400) {
     const c = this.c;
     c.fillStyle = color;
     c.textAlign = 'center';
@@ -99,7 +100,7 @@ export class EnamelHud {
     c.restore();
   }
 
-  private sparkle(x: number, y: number, r: number) {
+  sparkle(x: number, y: number, r: number) {
     const c = this.c;
     c.fillStyle = '#ffcf54';
     c.beginPath();
@@ -193,7 +194,11 @@ export class EnamelHud {
           }
       }
       c.restore();
-      if (interactive) this.hit(id, x - s * 0.56, y - s * 0.56, s * 1.12, s * 1.12);
+      if (interactive) {
+        const w = Math.min(s * 1.2, Math.max(42, s * 1.12));
+        const h = Math.max(w, 40);
+        this.hit(id, x - w / 2, Math.max(topY - 6, y - h / 2), w, h);
+      }
     };
     action(pad + s * 0.5, 'btn_gear', 'open_drawer');
     const x = pad + s * 1.17;
@@ -203,15 +208,15 @@ export class EnamelHud {
     this.text(String(Math.round(gold)), x + s * 1.246, y, s * 0.41, ivory, s * 1.12);
     const right = W - pad - s * 0.5;
     action(right, st.muted ? 'btn_sound_off' : 'btn_sound_on', 'btn_mute');
-    const cal = st.snap.mode === GameMode.CalendarSingle;
+    const cal = !menu && st.snap.mode === GameMode.CalendarSingle;
     if (!menu) action(right - s * 1.21, 'btn_hint', 'btn_hint');
-    const t = menu ? '珐琅铸币坊' : cal ? '日历 ' + st.snap.calendarIndex : '第' + st.snap.playerLevel + '关';
-    const cx = W * (menu ? 0.564 : 0.537);
+    const t = cal ? '日历 ' + st.snap.calendarIndex : '第' + st.snap.playerLevel + '关';
+    const cx = W * 0.537;
     this.c.save();
     this.c.shadowColor = '#001d1be6';
     this.c.shadowBlur = 5;
     this.c.shadowOffsetY = 4;
-    this.text(t, cx, y, s * (menu ? 0.76 : 0.705), ivory, W * (menu ? 0.396 : 0.272));
+    this.text(t, cx, y, s * (menu ? 0.56 : 0.705), ivory, W * 0.272);
     this.c.restore();
     if (!menu && t.length < 5) {
       const w = t.length === 3 ? 0.134 : 0.151;
@@ -297,29 +302,17 @@ export class EnamelHud {
   }
 
   title(L: LayoutMetrics, st: Render2DState, alpha: number) {
-    const { W, dealCx, dealCy, dealW, dealH, dockY, dockCardSize } = L;
     const on = st.showTitle && alpha > 0.6;
     const c = this.c;
     c.save();
     c.globalAlpha = alpha;
     const after = this.balance(L, st, st.snap.gold, 0, on, true);
-    const cy = (after + L.trayY) * 0.5,
-      h = L.trayY - after;
-    this.text('集齐 10 枚同色硬币，合成升级', W * 0.5, cy, Math.min(h * 0.31, W * 0.044), ivory);
-    for (const k of [-1, 1]) this.sparkle(W * (0.5 + k * 0.34), cy, 6);
-    const labels = ['日历挑战', '选择关卡', '高阶体验'];
-    const ids = ['title_start_calendar', 'open_drawer_camp', 'title_demo_lategame'];
-    if (on) this.hit('title_start_main', dealCx - dealW * 0.54, dealCy - dealH * 0.58, dealW * 1.08, dealH * 1.16);
-    labels.forEach((t, i) => {
-      const w = W * 0.286,
-        x = W * (0.041 + i * 0.316),
-        height = dockCardSize * 0.742,
-        y = dockY + dockCardSize * 0.13;
-      this.key(x, y, w, height, 13);
-      this.text(t, x + w / 2, y + height / 2, w * 0.143);
-      if (on) this.hit(ids[i], x, y, w, height);
-    });
+    drawLobby(this, L, st, after, on);
     c.restore();
+  }
+
+  drawer(L: LayoutMetrics, st: Render2DState, blend: number, tab: DrawerTab) {
+    drawMenu(this, L, st, blend, tab);
   }
 
   choice(x: number, y: number, w: number, h: number, text: string, active: boolean) {

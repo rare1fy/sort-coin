@@ -1,0 +1,250 @@
+import { describe, expect, it, vi } from 'vitest';
+import { TableControls, validTargets } from '../src/controls';
+import { PocketSortEngine } from '../src/core/engine';
+import { SeededDealRandom } from '../src/core/rng';
+import { BoosterType as Tool, CoinType, GameMode, SlotState, type GameEvent } from '../src/core/types';
+import type { TableView } from '../src/present/view2d';
+
+// Hit rectangles are deliberately simple here. The projection has separate tests.
+// x = 40 * slot index; y = 0 board, y = 50 deal, y = 100 toolbar.
+function setup() {
+  const engine = new PocketSortEngine(new SeededDealRandom(4));
+  let snap = engine.getSnapshot();
+  let paused = false;
+  const events: GameEvent[] = [];
+  const sync = () => {
+    events.push(...engine.drainEvents());
+    snap = engine.getSnapshot();
+  };
+  const pickBoard: TableView['pickBoard'] = (x, y, _s, prefer) => {
+    if (y === 50) return { kind: 'deal_button' };
+    const slotIndex = Math.round(x / 40);
+    if (y >= 40 || slotIndex < 0 || slotIndex >= engine.slots.length) return null;
+    return { kind: 'slot', slotIndex, coinIdx: prefer ? y : undefined, isQuickRent: slotIndex === 6 };
+  };
+  const view = {
+    pickBoard,
+    hitTest: (x: number, y: number) => (y === 100 ? { id: 'booster', payload: x, x, y, w: 1, h: 1 } : null),
+    pressAt: vi.fn(),
+    clearPress: vi.fn(),
+    dragCoins: vi.fn(),
+    dragTool: vi.fn(),
+    releaseDrag: vi.fn(),
+    setDealHeld: vi.fn(),
+  };
+  const useTool = vi.fn((type: Tool) => {
+    engine.activateBooster(type);
+    sync();
+  });
+  const actions = {
+    snapshot: () => snap,
+    playing: () =>
+      !paused &&
+      (engine.mode === GameMode.MainCampaign ? !engine.isNoMoreMoves : engine.calendarStatus === 'playing'),
+    sync,
+    button: vi.fn(),
+    toolReady: () => true,
+    useTool,
+    pressDeal: vi.fn(),
+    deal: vi.fn(),
+  };
+  const controls = new TableControls(engine, view, actions);
+  const send = (type: 'down' | 'move' | 'up' | 'cancel', x: number, y = 0, id = 0) =>
+    controls.pointer(type, { x, y, id });
+  const tap = (index: number) => {
+    send('down', index * 40);
+    send('up', index * 40);
+  };
+  return {
+    engine,
+    actions,
+    controls,
+    sync,
+    events,
+    send,
+    tap,
+    view,
+    pause: () => {
+      paused = true;
+    },
+  };
+}
+
+describe('Table gestures', () => {
+  it('keeps tap-to-select and tap-to-move, allowing small touch jitter', () => {
+    const { send, tap, engine, view } = setup();
+    send('down', 0);
+    send('move', 4, 3);
+    send('up', 5, 2);
+    expect(engine.selectedSlot).toBe(0);
+    expect(view.dragCoins).not.toHaveBeenCalled();
+    tap(0);
+    expect(engine.selectedSlot).toBeNull();
+    tap(0);
+    tap(1);
+    expect(engine.mergesTotal).toBe(1);
+  });
+
+  it('moves only on matching release, with exactly one merge even when another finger taps', () => {
+    const { send, engine, events, view } = setup();
+    send('down', 0);
+    send('move', 40);
+    send('down', 80, 0, 2);
+    send('up', 40, 0, 2);
+    expect(engine.slots[0].coins).toHaveLength(4);
+    expect(engine.canUndo).toBe(false);
+    expect(view.dragCoins).toHaveBeenLastCalledWith(expect.anything(), 40, 0, 1, 4);
+    send('up', 40);
+    send('up', 40);
+    expect(view.releaseDrag).toHaveBeenCalledTimes(1);
+    expect(view.releaseDrag).toHaveBeenCalledWith(true);
+    expect(events.filter((e) => e.type === 'move')).toHaveLength(1);
+    expect(engine.mergesTotal).toBe(1);
+  });
+
+  it('uses the release position for fast swipes and lets already selected coins be dragged', () => {
+    const { tap, send, engine, sync, view, events } = setup();
+    engine.slots[1].coins.push(...engine.slots[0].coins.splice(0, 1));
+    engine.slots[0].coins.push({ ...engine.slots[0].coins[0], uid: 999 });
+    const ids = engine.slots[0].coins.map((c) => c.uid);
+    sync();
+    tap(0);
+    send('down', 0);
+    send('up', 40);
+    expect(view.dragCoins).toHaveBeenLastCalledWith(expect.anything(), 40, 0, 1, 3);
+    expect(events.find((e) => e.type === 'move')).toMatchObject({ movedUids: ids.slice(1) });
+    expect(engine.slots[0].coins.map((c) => c.uid)).toEqual(ids.slice(0, 1));
+  });
+
+  it.each([0, 2, 5, 6, 7, -1])('returns coins safely on an invalid drop at slot %i', (index) => {
+    const { send, engine, view, actions } = setup();
+    const gold = engine.gold;
+    send('down', 0);
+    send('move', 40);
+    send('up', index * 40);
+    expect(view.releaseDrag).toHaveBeenCalledWith(false);
+    expect(engine.selectedSlot).toBeNull();
+    expect(engine.slots[0].coins).toHaveLength(4);
+    expect(engine.canUndo).toBe(false);
+    expect(engine.gold).toBe(gold);
+    expect(engine.slots[5].state).toBe(SlotState.Free);
+    expect(actions.useTool).not.toHaveBeenCalled();
+  });
+
+  it('keeps the free move armed on cancel, then takes the picked middle group once', () => {
+    const { send, engine, actions, sync } = setup();
+    engine.slots[0].coins[1].tier = 2;
+    sync();
+    actions.useTool(Tool.FreeMove);
+    const count = engine.boosterCounts[Tool.FreeMove];
+    send('down', 0, 1);
+    expect(engine.selectedRange).toEqual({ start: 1, end: 1 });
+    send('move', 40);
+    send('cancel', 40);
+    send('up', 40);
+    expect(engine.activeBooster).toBe(Tool.FreeMove);
+    expect(engine.boosterCounts[Tool.FreeMove]).toBe(count);
+    send('down', 0, 1);
+    send('up', 40);
+    expect(engine.slots[0].coins.map((c) => c.tier)).toEqual([1, 1, 1]);
+    expect(engine.slots[1].coins[6].tier).toBe(2);
+    expect(engine.boosterCounts[Tool.FreeMove]).toBe(count - 1);
+  });
+
+  it('advertises zero capacity for tied groups that cannot fit', () => {
+    const { send, engine, sync, view } = setup();
+    for (const c of engine.slots[0].coins) c.type = CoinType.Tied;
+    engine.slots[1].coins.push({ ...engine.slots[1].coins[0], uid: 999 });
+    sync();
+    send('down', 0);
+    expect(validTargets(engine, engine.getSnapshot()).has(1)).toBe(false);
+    send('move', 40);
+    expect(view.dragCoins).toHaveBeenLastCalledWith(expect.anything(), 40, 0, 1, 0);
+    send('up', 40);
+    expect(engine.canUndo).toBe(false);
+  });
+
+  it('prevents a drop after timeout, an interrupted press, or a pause', () => {
+    const { send, engine, sync, events, pause } = setup();
+    engine.startCalendarLevel(1);
+    sync();
+    send('down', 0);
+    send('move', 40);
+    engine.tick(90);
+    sync();
+    send('up', 40);
+    expect(engine.calendarStatus).toBe('lost_time');
+    engine.startMainCampaign();
+    sync();
+    send('down', 0);
+    send('move', 40);
+    pause();
+    send('up', 40);
+    expect(events.some((e) => e.type === 'move')).toBe(false);
+  });
+
+  it('rechecks the lease on drop, without opening a paid or locked slot', () => {
+    const { send, engine, sync, actions } = setup();
+    actions.useTool(Tool.RentSlot);
+    send('down', 0);
+    send('move', 240);
+    engine.tick(61);
+    sync();
+    send('up', 240);
+    expect(actions.useTool).toHaveBeenCalledTimes(1);
+    expect(engine.slots[6].state).toBe(SlotState.Locked);
+    expect(engine.canUndo).toBe(false);
+  });
+});
+
+describe('Tray buttons', () => {
+  it.each([Tool.Hammer, Tool.Reverse])('drags stocked tool %i directly onto a valid stack', (tool) => {
+    const { send, engine, sync, view, actions } = setup();
+    engine.slots[0].coins[0].tier = 2;
+    sync();
+    const count = engine.boosterCounts[tool];
+    send('down', tool, 100);
+    send('move', 0);
+    expect(view.dragTool).toHaveBeenLastCalledWith(tool, 0, 0, 0, true);
+    expect(engine.boosterCounts[tool]).toBe(count);
+    send('up', 0);
+    expect(view.releaseDrag).toHaveBeenCalledWith(true);
+    expect(engine.boosterCounts[tool]).toBe(count - 1);
+    expect(engine.activeBooster).toBe(Tool.None);
+    expect(actions.button).not.toHaveBeenCalled();
+  });
+
+  it('does not arm or purchase a tool dragged away from its button', () => {
+    const { send, engine, sync, actions, view } = setup();
+    const gold = engine.gold;
+    send('down', Tool.Hammer, 100);
+    send('up', 280);
+    expect(view.releaseDrag).toHaveBeenCalledWith(false);
+    engine.boosterCounts[Tool.Hammer] = 0;
+    sync();
+    send('down', Tool.Hammer, 100);
+    send('up', 0);
+    expect(actions.button).not.toHaveBeenCalled();
+    expect(engine.gold).toBe(gold);
+    expect(engine.activeBooster).toBe(Tool.None);
+  });
+
+  it('cancels immediate actions that leave the button or lose pointer ownership', () => {
+    const { send, actions, view, controls } = setup();
+    send('down', Tool.Shuffle, 100);
+    send('move', Tool.RentSlot, 100);
+    send('up', Tool.Shuffle, 100);
+    send('down', 40, 50);
+    send('move', 40);
+    send('up', 40, 50);
+    send('down', 40, 50);
+    controls.cancel();
+    send('up', 40, 50);
+    expect(actions.button).not.toHaveBeenCalled();
+    expect(actions.deal).not.toHaveBeenCalled();
+    expect(view.setDealHeld).toHaveBeenLastCalledWith(false);
+    send('down', Tool.Shuffle, 100);
+    send('up', Tool.Shuffle, 100);
+    expect(actions.button).toHaveBeenCalledTimes(1);
+  });
+});

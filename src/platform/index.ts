@@ -50,7 +50,7 @@ export function makeCanvas(w: number, h: number): any {
 }
 
 export const VIBE = { on: true };
-let lastVibe = 0;
+let lastVibe = -Infinity;
 
 export function initPlatform(): Platform {
   const raw = createPlatform();
@@ -120,26 +120,42 @@ export function initPlatform(): Platform {
     },
     onPointer: (fn) => {
       raw.onPointer((ev) => {
+        if (HAS_DOM && ev.type === 'down' && ev.raw?.target === canvas) {
+          // Keep receiving the matching release when the mouse leaves the portrait canvas.
+          try {
+            canvas.setPointerCapture?.(ev.id);
+          } catch {
+            /* cancelled before capture */
+          }
+        }
         fn(ev.type, ev);
         return true;
       });
+      if (HAS_DOM) {
+        canvas.addEventListener('lostpointercapture', (e) =>
+          fn('cancel', { type: 'cancel', id: e.pointerId, x: 0, y: 0, raw: e }),
+        );
+      }
     },
     onKey: (fn) => {
       if (HAS_DOM && typeof window !== 'undefined') {
-        window.addEventListener('keydown', (e) => fn('down', e.code));
+        window.addEventListener('keydown', (e) => {
+          if (!e.repeat) fn('down', e.code);
+        });
         window.addEventListener('keyup', (e) => fn('up', e.code));
       }
     },
     vibrate: (level: VibeLevel) => {
       if (!VIBE.on) return;
       try {
+        // Multiple mechanics may break in a single resolution wave.
+        const now = raw.now();
+        if (now - lastVibe < (mini ? 70 : 35)) return;
+        lastVibe = now;
         if (mini?.vibrateShort) {
           mini.vibrateShort({ type: level });
           return;
         }
-        const now = raw.now();
-        if (now - lastVibe < 35) return;
-        lastVibe = now;
         const nav: any = G.navigator;
         if (nav && typeof nav.vibrate === 'function') {
           nav.vibrate(level === 'heavy' ? 45 : level === 'medium' ? 22 : 12);
