@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-wx/
+.vite/
+out/
+# Local asset preparation tools with machine-specific paths
+tools/extract_pocket_sort_data.py
+tools/pack_mint_sprites.py
+*.log

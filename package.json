@@ -1,0 +1,26 @@
+{
+  "name": "pocket-sort",
+  "version": "1.0.0",
+  "private": true,
+  "description": "皇家铸币坊（Pocket Sort · Royal Mint）：精准复刻 Pocket Sort: Coin Puzzle 全部核心算法与关卡体系，重制 3D 铸币工坊模型与 Boutique UI（Web 单文件 + 微信小游戏双端）",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "vite build",
+    "wx": "node tools/build-wx.mjs",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "three": "0.162.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.162.0",
+    "esbuild": "0.24.0",
+    "typescript": "5.6.3",
+    "vite": "5.4.21",
+    "vite-plugin-singlefile": "2.0.3",
+    "vitest": "2.1.9"
+  }
+}

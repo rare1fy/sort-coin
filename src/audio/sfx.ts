@@ -1,0 +1,353 @@
+// 《萌趣筹码牌桌 · Cute VIP Casino Coin Sort》 Pure Tactile ASMR Audio Engine (Stable Audio 3 Medium + SAME-L).
+// Plays 31 curated 44.1kHz pure-ASMR MP3 samples generated on Colab GPU via Stable Audio 3 Medium (1.4B FP16 DiT) + SAME-L (1.7B FP16),
+// 100% physical tactile foley (ceramic chips, glass beads, cork/bubble pops, wooden latches, ice shatter — ZERO musical chords or cheesy chimes!),
+// decoded inline from Base64 with zero network calls (100% Web single-file & WeChat Mini-Game safe).
+
+import { SFX_BASE64 } from '../assets/sfxData';
+import { G } from '../platform/index';
+
+function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
+  const bin = atob(b64);
+  const len = bin.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+export class MintAudio {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private readonly buffers = new Map<string, AudioBuffer>();
+  private readonly variantsByPrefix = new Map<string, string[]>();
+  private readonly lastPicked = new Map<string, number>();
+  private decodingStarted = false;
+  private _muted = false;
+
+  constructor() {
+    for (const key of Object.keys(SFX_BASE64)) {
+      const m = key.match(/^(.+)_\d+$/);
+      if (m) {
+        const prefix = m[1];
+        const arr = this.variantsByPrefix.get(prefix) ?? [];
+        arr.push(key);
+        this.variantsByPrefix.set(prefix, arr);
+      }
+    }
+  }
+
+  get muted(): boolean {
+    return this._muted;
+  }
+
+  set muted(val: boolean) {
+    this._muted = val;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(val ? 0.0001 : 0.88, this.ctx.currentTime, 0.04);
+    }
+  }
+
+  private ensureContext(): AudioContext | null {
+    if (!this.ctx) {
+      try {
+        if (typeof wx !== 'undefined' && typeof wx.createWebAudioContext === 'function') {
+          this.ctx = wx.createWebAudioContext();
+        } else {
+          const Ctor = G.AudioContext || G.webkitAudioContext;
+          if (Ctor) this.ctx = new Ctor();
+        }
+        if (this.ctx) {
+          const comp = this.ctx.createDynamicsCompressor();
+          comp.threshold.value = -14;
+          comp.knee.value = 12;
+          comp.ratio.value = 4;
+          comp.attack.value = 0.004;
+          comp.release.value = 0.16;
+
+          this.masterGain = this.ctx.createGain();
+          this.masterGain.gain.value = this._muted ? 0.0001 : 0.88;
+          this.masterGain.connect(comp);
+          comp.connect(this.ctx.destination);
+
+          this.sfxBus = this.ctx.createGain();
+          this.sfxBus.gain.value = 0.88;
+          this.sfxBus.connect(this.masterGain);
+        }
+      } catch {
+        return null;
+      }
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    if (this.ctx && !this.decodingStarted) {
+      this.decodingStarted = true;
+      void this.decodeAllSamples(this.ctx);
+    }
+    return this.ctx;
+  }
+
+  private async decodeAllSamples(ctx: AudioContext): Promise<void> {
+    const jobs = Object.entries(SFX_BASE64).map(async ([name, b64]) => {
+      try {
+        const ab = decodeBase64ToArrayBuffer(b64);
+        const audioBuf = await ctx.decodeAudioData(ab);
+        this.buffers.set(name, audioBuf);
+      } catch {
+        /* ignore unsupported runtime decode */
+      }
+    });
+    await Promise.all(jobs);
+  }
+
+  unlock(): void {
+    this.ensureContext();
+  }
+
+  /** Plays a specific named buffer key (used when an ascending melody must stay pitch-locked to one root take). */
+  private playBufferKey(key: string, gain = 0.85, rate = 1.0, delay = 0, jitter = 0.015): boolean {
+    if (this._muted) return false;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxBus) return false;
+
+    const buf = this.buffers.get(key);
+    if (!buf) return false;
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = Math.max(0.55, Math.min(2.0, rate * (1 + (Math.random() * 2 - 1) * jitter)));
+
+    const g = ctx.createGain();
+    g.gain.value = Math.max(0.05, gain * (1 + (Math.random() * 2 - 1) * jitter * 0.45));
+
+    src.connect(g);
+    g.connect(this.sfxBus);
+    src.start(ctx.currentTime + delay);
+    return true;
+  }
+
+  /** Plays a randomized non-repeating take from a Stable Audio 3 cue group with subtle pitch/gain variation. */
+  private playSample(prefix: string, gain = 0.85, rate = 1.0, delay = 0, jitter = 0.045): boolean {
+    if (this._muted) return false;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxBus) return false;
+
+    const list = this.variantsByPrefix.get(prefix);
+    let key = prefix;
+    if (list && list.length > 0) {
+      let idx = Math.floor(Math.random() * list.length);
+      if (list.length > 1 && this.lastPicked.get(prefix) === idx) {
+        idx = (idx + 1 + Math.floor(Math.random() * (list.length - 1))) % list.length;
+      }
+      this.lastPicked.set(prefix, idx);
+      key = list[idx];
+    }
+
+    return this.playBufferKey(key, gain, rate, delay, jitter);
+  }
+
+  private fallbackTone(freq: number, gain: number, dur: number, delay = 0, type: OscillatorType = 'triangle'): void {
+    if (this._muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxBus) return;
+    const t = ctx.currentTime + delay;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g);
+    g.connect(this.sfxBus);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  }
+
+  /** Crisp close-mic ceramic poker-chip lift on slot select */
+  playSelect(count = 1): void {
+    const n = Math.min(3, Math.max(1, count));
+    for (let i = 0; i < n; i++) {
+      const rate = 0.97 + i * 0.065;
+      if (!this.playSample('coin_select', 0.62 - i * 0.10, rate, i * 0.024, 0.035)) {
+        this.fallbackTone(1450 * rate, 0.09, 0.07, i * 0.024, 'sine');
+      }
+    }
+  }
+
+  /** Soft settled coin tap back into groove on deselect */
+  playDeselect(): void {
+    if (!this.playSample('coin_select', 0.44, 0.84, 0, 0.025)) {
+      this.fallbackTone(960, 0.07, 0.06, 0, 'sine');
+    }
+  }
+
+  /** Tactile escalating poker-coin landing ripple inside tray slots (balanced headroom -> ZERO clipping!) */
+  playMove(count: number): void {
+    const n = Math.min(7, Math.max(1, count));
+    for (let i = 0; i < n; i++) {
+      const rate = 0.93 + i * 0.052;
+      const delay = 0.12 + i * 0.032; // synced with silky flying coin touchdown!
+      const g = Math.max(0.32, 0.58 - i * 0.035);
+      if (!this.playSample('coin_land', g, rate, delay, 0.035)) {
+        this.fallbackTone(1180 * rate, 0.10, 0.08, delay, 'sine');
+      }
+    }
+  }
+
+  /** Chunky mechanical plunger thock when pressing down the physical 2.5D "发币" button */
+  playDealPress(): void {
+    if (!this.playSample('deal_press', 0.78, 1.0, 0, 0.03)) {
+      this.fallbackTone(240, 0.12, 0.09, 0, 'triangle');
+    }
+  }
+
+  /** Rapid casino dispenser cascade across dealt slots */
+  playDeal(slotCount: number): void {
+    const playedCascade = this.playSample('deal_cascade', 0.68, 0.98 + Math.min(0.12, slotCount * 0.018), 0.02, 0.025);
+    const n = Math.min(5, Math.max(2, Math.ceil(slotCount * 0.7)));
+    for (let i = 0; i < n; i++) {
+      const rate = 0.95 + i * 0.048;
+      if (!this.playSample('coin_land', playedCascade ? 0.36 : 0.56, rate, 0.17 + i * 0.042, 0.035)) {
+        this.fallbackTone(1100 * rate, 0.08, 0.07, 0.17 + i * 0.042, 'sine');
+      }
+    }
+  }
+
+  /**
+   * 4-Phase Pure-ASMR Wave-Ripple Merge Choreography (ZERO musical chords / chimes!):
+   * - 0.00..0.19s: 10 silky crisp ceramic-domino/glass-bead `wave_tick` snaps (19ms apart) rising smoothly in brightness (`0.84 -> 1.24`),
+   *   locked to one tactile take per wave for a buttery rapid tile-riffle feel.
+   * - 0.35s: Juicy hollow cork/bubble POP + glossy mahjong ceramic snap (`coin_merge_pop`),
+   *   followed +40ms by airy crisp glass-bead & porcelain scatter shimmer (`coin_merge`).
+   */
+  playMerge(tier: number, isNewTier = false, startDelay = 0): void {
+    const tierShift = Math.min(1.12, 0.96 + ((tier - 1) % 8) * 0.022);
+    // Lock one tactile wave_tick take for all 10 coins in this sweep so the rapid riffle feels unified and crisp.
+    const waveList = this.variantsByPrefix.get('wave_tick');
+    let waveKey = 'wave_tick_1';
+    if (waveList && waveList.length > 0) {
+      let idx = Math.floor(Math.random() * waveList.length);
+      if (waveList.length > 1 && this.lastPicked.get('wave_tick') === idx) {
+        idx = (idx + 1) % waveList.length;
+      }
+      this.lastPicked.set('wave_tick', idx);
+      waveKey = waveList[idx];
+    }
+
+    for (let i = 0; i < 10; i++) {
+      const t = i / 9;
+      const delay = startDelay + i * 0.019;
+      // Smooth non-musical tactile pitch glide (0.84 -> 1.24) like brushing fingers across 10 glossy ceramic tiles
+      const rate = Math.min(1.55, (0.84 + t * 0.40) * tierShift);
+      const gain = 0.28 + t * 0.24;
+      if (!this.playBufferKey(waveKey, gain, rate, delay, 0.012)) {
+        this.fallbackTone(1100 * rate, 0.04, 0.025, delay, 'triangle');
+      }
+    }
+
+    // Phase 3 Starburst apex (startDelay + 0.35s): Juicy ASMR bubble-cork POP + mahjong ceramic snap!
+    const popOk = this.playSample(
+      'coin_merge_pop',
+      isNewTier ? 0.94 : 0.84,
+      Math.min(1.14, 0.98 + ((tier - 1) % 6) * 0.024),
+      startDelay + 0.35,
+      0.025,
+    );
+    // +40ms airy crisp glass-bead & ceramic scatter shimmer tail
+    const sparkleOk = this.playSample(
+      'coin_merge',
+      isNewTier ? 0.54 : 0.42,
+      Math.min(1.15, tierShift),
+      startDelay + 0.39,
+      0.03,
+    );
+    // Extra crisp tactile poker-chip cascade sparkle when unlocking a brand-new highest coin tier
+    if (isNewTier) {
+      this.playSample('deal_cascade', 0.30, 1.22, startDelay + 0.43, 0.025);
+    }
+    if (!popOk && !sparkleOk) {
+      this.fallbackTone(420, 0.09, 0.045, startDelay + 0.35, 'triangle');
+    }
+  }
+
+  /** Crisp low double-tap on invalid tap/move (stays 100% cohesive with SA3 tactile wood/acrylic timbre) */
+  playError(): void {
+    const ok = this.playSample('ui_click', 0.56, 0.72, 0, 0.02);
+    if (ok) {
+      this.playSample('ui_click', 0.46, 0.58, 0.055, 0.02);
+    } else {
+      this.fallbackTone(190, 0.12, 0.09, 0, 'triangle');
+      this.fallbackTone(155, 0.11, 0.10, 0.05, 'triangle');
+    }
+  }
+
+  /** Special mechanic break sounds (SA3 ice shatter, gavel/wood crack, padlock/cage) */
+  playMechanicBreak(kind: 'ice' | 'box' | 'rope' | 'cage' | 'curtain' | 'trunk' | 'puzzle' | 'tag'): void {
+    if (kind === 'ice') {
+      if (!this.playSample('ice_break', 0.95, 1.0, 0, 0.05)) {
+        this.fallbackTone(2400, 0.12, 0.12, 0, 'sine');
+      }
+    } else if (kind === 'box' || kind === 'trunk') {
+      if (!this.playSample('hammer_smash', 0.84, 1.08, 0, 0.04)) {
+        this.fallbackTone(240, 0.15, 0.10, 0, 'triangle');
+      }
+    } else if (kind === 'curtain') {
+      if (!this.playSample('curtain_open', 0.78, 1.0, 0, 0.04)) {
+        this.playSample('slot_unlock', 0.70, 1.12, 0, 0.04);
+      }
+    } else if (kind === 'cage' || kind === 'tag') {
+      if (!this.playSample('slot_unlock', 0.74, 1.12, 0, 0.04)) {
+        this.fallbackTone(880, 0.12, 0.22, 0, 'sine');
+      }
+    } else {
+      if (!this.playSample('coin_select', 0.85, 1.15, 0, 0.05)) {
+        this.fallbackTone(660, 0.12, 0.18, 0, 'triangle');
+      }
+    }
+  }
+
+  /** Tailored booster activation sounds */
+  playBooster(kind: 'shuffle' | 'hammer' | 'freemove' | 'reverse' | 'undo' | 'rent'): void {
+    if (kind === 'hammer') {
+      // Timed right on the downward gavel smash impact (0.14s)!
+      if (!this.playSample('hammer_smash', 1.0, 1.0, 0.12, 0.04)) {
+        this.fallbackTone(140, 0.22, 0.16, 0.12, 'triangle');
+      }
+    } else if (kind === 'shuffle') {
+      if (!this.playSample('deal_cascade', 0.92, 1.12, 0, 0.04)) {
+        this.fallbackTone(880, 0.14, 0.15, 0, 'sine');
+      }
+    } else if (kind === 'rent') {
+      this.playSlotUnlock();
+    } else if (kind === 'reverse') {
+      this.playSample('coin_select', 0.78, 1.15, 0, 0.03);
+      this.playSample('coin_land', 0.80, 0.95, 0.09, 0.03);
+    } else if (kind === 'undo') {
+      this.playSample('coin_select', 0.72, 0.86, 0, 0.03);
+    } else {
+      this.playSample('ui_click', 0.85, 1.12, 0, 0.04);
+    }
+  }
+
+  /** Crisp tactile brass padlock snap + oiled maple wood shutter slide open (ZERO chime!) */
+  playSlotUnlock(): void {
+    if (!this.playSample('slot_unlock', 0.95, 1.0, 0, 0.03)) {
+      this.fallbackTone(720, 0.06, 0.035, 0, 'triangle');
+    }
+  }
+
+  /** Euphoric pure-ASMR celebration: crisp champagne cork pop + ceramic poker-chip & glass-marble jackpot cascade */
+  playVictory(): void {
+    if (!this.playSample('stage_win', 1.0, 1.0, 0.03, 0.02)) {
+      this.fallbackTone(560, 0.08, 0.04, 0.03, 'triangle');
+    }
+  }
+
+  /** Crisp dry ivory-chip UI click */
+  playButton(): void {
+    if (!this.playSample('ui_click', 0.82, 1.02, 0, 0.045)) {
+      this.fallbackTone(1320, 0.08, 0.045, 0, 'sine');
+    }
+  }
+}

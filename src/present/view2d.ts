@@ -1,0 +1,3399 @@
+// Shared HUD, animation and input. Retain Canvas2D for devices without WebGL.
+import { Lid } from './enamel/ornaments';
+import { EnamelTable } from './enamel/scene';
+import {
+  COIN_TILT,
+  DIAMETER,
+  hitsCoin,
+  layoutFor,
+  renderScale,
+  seat,
+  seatPoint,
+  project,
+  unproject,
+  slotAt,
+  type EnamelLayout,
+} from './enamel/layout';
+import { EnamelHud } from './enamel/hud';
+import {
+  CASINO_2D_DIMS,
+  CASINO_2D_URIS,
+  DEAL_SOCKET_NORM,
+  TRAY_SIZE,
+  TRAY_SLOT_RECTS,
+  type Casino2DSpriteKey,
+} from '../assets/casino2dAtlas';
+import { CALENDAR_LEVELS } from '../core/data/calendarLevels';
+import { CAMPAIGNS } from '../core/data/stagesData';
+import {
+  BoosterType,
+  COINS_PER_SLOT_CAPACITY,
+  CoinType,
+  GameMode,
+  SingleLevelFailType,
+  SlotState,
+  type EngineSnapshot,
+  type GameEvent,
+  type MoveHintResult,
+  type SlotModel,
+} from '../core/types';
+import { G, HAS_DOM, type SafeArea } from '../platform/index';
+
+export interface ToastBanner {
+  text: string;
+  subText?: string;
+  color: string;
+  alpha: number;
+  yOff: number;
+  age: number;
+}
+
+export interface HitRegion2D {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  payload?: any;
+}
+
+export interface Render2DState {
+  snap: EngineSnapshot;
+  muted: boolean;
+  showTitle: boolean;
+  drawerOpen: boolean;
+  drawerTab: 'campaign' | 'calendar';
+  calendarPage: number;
+  completedCalendars: Set<number>;
+  activeHint: MoveHintResult | null;
+  toast: ToastBanner | null;
+  clock: number;
+}
+
+const LIFT_ANGLE = 0.15;
+const LIFT_SCALE = 0.055;
+const LIFT_HEIGHT = 0.32;
+
+interface FlyingCoinAnim {
+  uid: number;
+  tier: number;
+  type: CoinType;
+  stage: number;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  targetSlot: number;
+  targetIdx: number;
+  t: number;
+  delay: number;
+  dur: number;
+  arcH: number;
+  fromDeal: boolean;
+  startScale: number;
+  startLift: number;
+  source?: { slot: number; index: number };
+}
+
+interface GlideAnim {
+  fromX: number;
+  fromY: number;
+  t: number;
+  dur: number;
+  arcH: number;
+}
+
+interface MergeAnim {
+  slotIndex: number;
+  cx: number;
+  cy: number;
+  t: number; // 0 .. startDelay + 0.72s
+  startDelay: number; // waits for incoming moved/dealt coins to finish flying cleanly into the slot!
+  fromTier: number;
+  toTier: number;
+  isNewTier: boolean;
+  matchesGoal: boolean;
+  waveSparkIdx: number;
+  flashFired: boolean;
+  flyingRemovedUids: Set<number>;
+  oldCoins: Array<{ uid: number; x: number; y: number; size: number; type: CoinType; tier: number; stage: number }>;
+  spawnedUids: Set<number>;
+}
+
+interface GoalOrbAnim {
+  tier: number;
+  fromX: number;
+  fromY: number;
+  ctrlX: number;
+  ctrlY: number;
+  toX: number;
+  toY: number;
+  t: number;
+  dur: number;
+}
+
+interface FlipRevealAnim {
+  t: number; // 0..0.28s
+}
+
+interface HammerAnim {
+  slotIndex: number;
+  x: number;
+  y: number;
+  t: number; // 0..0.42s
+  hitFired: boolean;
+}
+
+interface DebrisCoin {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  vrot: number;
+  size: number;
+  type: CoinType;
+  tier: number;
+  stage: number;
+  life: number;
+  maxLife: number;
+}
+
+interface SparkParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  kind: 'star' | 'ring' | 'dot' | 'sprite';
+  rot: number;
+  vrot: number;
+  spriteKey?: Casino2DSpriteKey;
+}
+
+interface UnlockAnim {
+  slotIndex: number;
+  t: number;
+  lidKey: Casino2DSpriteKey;
+  hadLock: boolean;
+  kind: Lid;
+}
+
+interface CachedCoinMeta {
+  x: number;
+  y: number;
+  size: number;
+  slot: number;
+  idx: number;
+  type: CoinType;
+  tier: number;
+  stage: number;
+}
+
+function getMintFont(): string {
+  const wxFont = (globalThis as any).__MINT_FONT__;
+  return wxFont
+    ? `"${wxFont}", "MintRounded", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`
+    : '"MintRounded", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+}
+const FONT = getMintFont();
+const INK_DARK = '#302326';
+const CREAM_BG = '#fff9ee';
+const GREEN_DEEP = '#167834';
+const ORANGE_DEEP = '#b34b0a';
+
+// Luminous, color-harmonized Korean candy numeral outlines (ZERO dirty jet-black soot!)
+const COIN_NUM_STYLES: ReadonlyArray<{ outline: string; fill: string }> = [
+  { outline: '#8c2b10', fill: '#ffffff' }, // T1 Coral-Orange
+  { outline: '#435368', fill: '#ffffff' }, // T2 Cool Silver-Blue
+  { outline: '#965008', fill: '#ffffff' }, // T3 Honey-Gold
+  { outline: '#144d94', fill: '#ffffff' }, // T4 Sky-Blue
+  { outline: '#1f6b18', fill: '#ffffff' }, // T5 Lime-Apple Green
+  { outline: '#531e8c', fill: '#ffffff' }, // T6 Grape-Violet
+  { outline: '#961e52', fill: '#ffffff' }, // T7 Bubblegum-Pink
+  { outline: '#0f6b64', fill: '#ffffff' }, // T8 Mint-Turquoise
+  { outline: '#8f1723', fill: '#ffffff' }, // T9 Cherry-Red
+  { outline: '#193b8f', fill: '#ffffff' }, // T10 Royal Cobalt-Indigo
+  { outline: '#9e480a', fill: '#ffffff' }, // T11 Mango-Amber
+  { outline: '#126630', fill: '#ffffff' }, // T12 Emerald-Jade
+  { outline: '#851b54', fill: '#ffffff' }, // T13 Berry-Magenta
+  { outline: '#8f6114', fill: '#ffffff' }, // T14 Butter-Champagne
+];
+
+function easeOutCubic(u: number): number {
+  const k = 1 - Math.max(0, Math.min(1, u));
+  return 1 - k * k * k;
+}
+
+function easeInOutCubic(u: number): number {
+  const x = Math.max(0, Math.min(1, u));
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+}
+
+function easeOutBack(u: number, s = 1.75): number {
+  const x = Math.max(0, Math.min(1, u)) - 1;
+  return 1 + (s + 1) * x * x * x + s * x * x;
+}
+
+function easeInBack(u: number, s = 1.55): number {
+  const x = Math.max(0, Math.min(1, u));
+  return (s + 1) * x * x * x - s * x * x;
+}
+
+function getCoinSpriteKey(type: CoinType, tier: number, stage: number): Casino2DSpriteKey {
+  if (type === CoinType.Hidden && stage > 0) return 'coin_hidden';
+  if (type === CoinType.Rainbow) return 'coin_rainbow';
+  const idx = ((Math.max(1, tier) - 1) % 14) + 1;
+  return `coin_t${idx}` as Casino2DSpriteKey;
+}
+
+function getCoinNumStyle(tier: number): { outline: string; fill: string } {
+  const idx = (Math.max(1, tier) - 1) % COIN_NUM_STYLES.length;
+  return COIN_NUM_STYLES[idx];
+}
+
+function getSuitIconKey(slotIndex: number, isPrimaryLock: boolean): Casino2DSpriteKey | null {
+  if (isPrimaryLock) return null;
+  const col = slotIndex % 5;
+  const map: Array<Casino2DSpriteKey | null> = [
+    null,
+    'icon_suit_heart',
+    'icon_suit_club',
+    'icon_suit_diamond',
+    'icon_suit_spade',
+  ];
+  return map[col] ?? null;
+}
+
+function rrPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const rad = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
+function drawOutlinedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  fill: string,
+  stroke: string,
+  strokeW: number,
+  shadowDy = 0,
+): void {
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  if (shadowDy > 0) {
+    ctx.fillStyle = 'rgba(28, 14, 6, 0.34)';
+    ctx.fillText(text, x, y + shadowDy);
+  }
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = strokeW;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = fill;
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function drawCartoonPillButton(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+  topCol: string,
+  botCol: string,
+  lipCol: string,
+): void {
+  ctx.save();
+  rrPath(ctx, x, y + 4, w, h, r);
+  ctx.fillStyle = lipCol;
+  ctx.fill();
+  ctx.strokeStyle = INK_DARK;
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+
+  const g = ctx.createLinearGradient(x, y, x, y + h);
+  g.addColorStop(0, topCol);
+  g.addColorStop(1, botCol);
+  rrPath(ctx, x, y, w, h, r);
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.strokeStyle = INK_DARK;
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+
+  rrPath(ctx, x + 8, y + 4, w - 16, Math.max(5, h * 0.24), r * 0.5);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.fill();
+  ctx.restore();
+}
+
+export interface LayoutMetrics {
+  W: number;
+  H: number;
+  topY: number;
+  trayX: number;
+  trayY: number;
+  trayW: number;
+  trayH: number;
+  dealCx: number;
+  dealCy: number;
+  dealW: number;
+  dealH: number;
+  dockY: number;
+  dockCardSize: number;
+  slotRects: Array<{ x: number; y: number; w: number; h: number }>;
+}
+
+export class TableView {
+  private readonly table: EnamelTable | null;
+  private readonly enamel: EnamelHud;
+  private idleFrame = '';
+  private shakeX = 0;
+  private shakeY = 0;
+  private revision = 0;
+  get rendererKind() {
+    return this.table ? 'enamel' : 'canvas';
+  }
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly sprites: Partial<Record<Casino2DSpriteKey, HTMLImageElement>> = {};
+  private loadedCount = 0;
+  private readonly totalSprites: number;
+
+  private cssW = 412;
+  private cssH = 915;
+  private dpr = 2;
+  private safe: SafeArea = { top: 0, bottom: 0, left: 0, right: 0 };
+  private layout!: LayoutMetrics;
+  private hits: HitRegion2D[] = [];
+
+  // Interactive & tactile plunger states
+  private validTargetSlots = new Set<number>();
+  private hintSlots: [number, number] | null = null;
+  private dealHeld = false;
+  private dealPressPos = 0; // 0 = up, 1 = fully plunged inside socket
+  private dealPressVel = 0;
+  private dealBurstFlash = 0;
+
+  // Continuous zero-hard-cut UI blend states
+  private titleBlend = 1; // 1 = title visible, 0 = gameplay visible
+  private drawerBlend = 0; // 0 = closed, 1 = fully open
+  private lastDrawerTab: 'campaign' | 'calendar' = 'campaign';
+  private modalBlend = 0;
+  private displayGold = 0;
+  private goldPop = 0;
+  private goalPop = 0;
+  private goalPlaqueCx = 206;
+  private goalPlaqueCy = 104;
+  private goldInitialized = false;
+  private slotHighlightAlpha: number[] = new Array(15).fill(0);
+  private slotHighlightTarget: number[] = new Array(15).fill(0);
+  private boosterCardLift: number[] = new Array(5).fill(0);
+
+  // Per-coin & per-slot continuous choreography states
+  private propBounce = 0;
+  private boardShake = 0;
+  private boardShakeT = 0;
+  private flyingCoins: FlyingCoinAnim[] = [];
+  private coinGlides = new Map<number, GlideAnim>();
+  private coinSelectLift = new Map<number, number>(); // uid -> 0..1 smooth lift
+  private coinRecoil = new Map<number, number>(); // uid -> 0..1 stack impact ripple
+  private landingBounce = new Map<number, number>(); // uid -> 1..0 squash-and-stretch
+  private flipAnims = new Map<number, FlipRevealAnim>(); // uid -> hidden card flip
+  private mergeAnims: MergeAnim[] = [];
+  private goalOrbs: GoalOrbAnim[] = [];
+  private hammerAnims: HammerAnim[] = [];
+  private debrisCoins: DebrisCoin[] = [];
+  private particles: SparkParticle[] = [];
+  private unlockAnims: UnlockAnim[] = [];
+  private lockShake = new Map<number, number>();
+
+  // Continuous position cache of last rendered coins (prevents ANY 1-frame teleport!)
+  private prevCoinMeta = new Map<number, CachedCoinMeta>();
+  private lastSnap: EngineSnapshot | null = null;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.table = EnamelTable.create(canvas, FONT);
+    const ctx = this.table?.ctx ?? canvas.getContext('2d');
+    if (!ctx) throw new Error('2D canvas context unavailable');
+    this.ctx = ctx;
+    this.enamel = new EnamelHud(
+      ctx,
+      FONT,
+      (...args) => this.addHit(...args),
+      (...args) => this.drawSpriteFit(...args),
+    );
+
+    const keys = Object.keys(CASINO_2D_URIS) as Casino2DSpriteKey[];
+    this.totalSprites = keys.length;
+    for (const k of keys) {
+      const img: HTMLImageElement | null =
+        G.wx && typeof G.wx.createImage === 'function'
+          ? G.wx.createImage()
+          : typeof Image !== 'undefined'
+            ? new Image()
+            : null;
+      if (!img) continue;
+      img.onload = () => {
+        this.sprites[k] = img;
+        this.loadedCount++;
+      };
+      img.src = CASINO_2D_URIS[k];
+    }
+
+    this.computeLayout();
+  }
+
+  isReady(): boolean {
+    return this.loadedCount >= this.totalSprites;
+  }
+
+  resize(cssW: number, cssH: number, dpr: number, safe: SafeArea): void {
+    this.cssW = cssW;
+    this.cssH = cssH;
+    if (this.table) {
+      const desktop = HAS_DOM && window.innerWidth > window.innerHeight * 0.64;
+      dpr = renderScale(cssW, cssH, desktop ? 2 * dpr : dpr, HAS_DOM);
+    } else dpr = Math.min(2, Math.max(1, dpr));
+    this.dpr = dpr;
+    this.safe = safe;
+    if (this.table) {
+      const L = layoutFor(cssW, cssH, safe);
+      this.layout = L;
+      this.table.resize(L, dpr);
+      this.prevCoinMeta.forEach((meta) => Object.assign(meta, this.getCoinPos(meta.slot, meta.idx)));
+      return;
+    }
+    const canvas = this.ctx.canvas;
+    const pw = Math.max(1, Math.round(cssW * dpr));
+    const ph = Math.max(1, Math.round(cssH * dpr));
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    this.computeLayout();
+  }
+
+  setValidTargetSlots(slots: Set<number>): void {
+    this.validTargetSlots = slots;
+  }
+
+  setHintSlots(pair: [number, number] | null): void {
+    this.hintSlots = pair;
+  }
+
+  // Optional QA override to stress-test horizontal 9-slice Header Group with arbitrary wide goals
+  private qaGoalsOverride: Array<{ coinTier: number; remaining: number }> | null = null;
+
+  setQaGoalsOverride(goals: Array<{ coinTier: number; remaining: number }> | null): void {
+    this.qaGoalsOverride = goals;
+    this.revision++;
+  }
+
+  /** Advance internal choreography timers cleanly for deterministic QA capture of mid-wave merge frames */
+  stepForQa(
+    dt: number,
+    st?: { showTitle: boolean; drawerOpen: boolean; modalOpen: boolean; snap: EngineSnapshot },
+  ): void {
+    const steps = Math.max(1, Math.ceil(dt / 0.016));
+    const h = dt / steps;
+    for (let i = 0; i < steps; i++) this.update(h, st);
+  }
+
+  setDealHeld(held: boolean, instant = false): void {
+    this.dealHeld = held;
+    if (instant) {
+      this.dealPressPos = held ? 0.96 : 0;
+      this.dealPressVel = 0;
+    } else if (held) {
+      this.dealPressVel = Math.max(this.dealPressVel, 14);
+    }
+  }
+
+  pressDealButton(): void {
+    this.dealPressPos = 1.0;
+    this.dealPressVel = -7.8;
+    this.dealBurstFlash = 1.0;
+    this.propBounce = 1.0;
+    this.spawnBurst(this.layout.dealCx, this.layout.dealCy - 4, 12, '#ffe45e');
+  }
+
+  private computeLayout(): void {
+    const W = this.cssW;
+    const H = this.cssH;
+    // Generous, airy top & bottom safe margins matching Scheme-C concept proportions (ZERO bezel crowding!)
+    const topY = Math.max(18, this.safe.top + 16);
+    const botSafe = Math.max(26, this.safe.bottom + 22);
+
+    const topBandH = Math.min(132, Math.max(114, H * 0.14));
+    const sideInset = 18;
+    const cardGap = 11;
+    const dockCardSize = Math.min(64, Math.max(50, Math.floor((W - sideInset * 2 - cardGap * 4) / 5)));
+    const dockBandH = dockCardSize + botSafe + 10;
+    const dealBandH = Math.min(118, Math.max(96, H * 0.128));
+
+    const availTrayH = Math.max(260, H - topY - topBandH - dealBandH - dockBandH - 12);
+    const trayAspect = TRAY_SIZE[0] / TRAY_SIZE[1];
+    const maxTrayW = W * 0.875;
+    let trayW = Math.min(maxTrayW, availTrayH * trayAspect);
+    let trayH = trayW / trayAspect;
+    if (trayH > availTrayH) {
+      trayH = availTrayH;
+      trayW = trayH * trayAspect;
+    }
+
+    const trayX = (W - trayW) * 0.5;
+    const midStartY = topY + topBandH;
+    const extraY = Math.max(0, availTrayH - trayH);
+    const trayY = midStartY + extraY * 0.42;
+
+    // Compact, plump, chunky Scheme-C "发币" button proportions (exact match to mockup!)
+    const dealW = Math.min(W * 0.52, trayW * 0.59, 214);
+    const dealAspect = CASINO_2D_DIMS.deal_base[1] / CASINO_2D_DIMS.deal_base[0];
+    const dealH = dealW * dealAspect;
+    const dealCx = W * 0.5;
+    const dockY = H - botSafe - dockCardSize;
+    const midGapTop = trayY + trayH;
+    const midGapBot = dockY;
+    const dealCy = midGapTop + (midGapBot - midGapTop) * 0.53;
+
+    const slotRects = TRAY_SLOT_RECTS.map((r) => ({
+      x: trayX + r.x * trayW,
+      y: trayY + r.y * trayH,
+      w: r.w * trayW,
+      h: r.h * trayH,
+    }));
+
+    this.layout = {
+      W,
+      H,
+      topY,
+      trayX,
+      trayY,
+      trayW,
+      trayH,
+      dealCx,
+      dealCy,
+      dealW,
+      dealH,
+      dockY,
+      dockCardSize,
+      slotRects,
+    };
+  }
+
+  // Both rendering and picking use the same projected centres.
+  private getCoinPos(slotIndex: number, posInSlot: number): { x: number; y: number; size: number } {
+    if (this.table) return seat(this.layout as EnamelLayout, slotIndex, posInSlot);
+    const r = this.layout.slotRects[slotIndex];
+    const size = r.w * 0.945;
+    const topY = r.y + r.h * 0.105;
+    const botY = r.y + r.h - size * 0.525;
+    const stepY = (botY - topY) / (COINS_PER_SLOT_CAPACITY - 1);
+    return {
+      x: r.x + r.w * 0.5,
+      y: topY + posInSlot * stepY,
+      size,
+    };
+  }
+
+  private spawnBurst(cx: number, cy: number, count: number, color: string): void {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+      const spd = 75 + Math.random() * 145;
+      this.particles.push({
+        x: cx,
+        y: cy,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 35,
+        size: 5 + Math.random() * 6,
+        color,
+        alpha: 1,
+        life: 0,
+        maxLife: 0.38 + Math.random() * 0.24,
+        kind: i % 3 === 0 ? 'star' : 'dot',
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 10,
+      });
+    }
+    this.particles.push({
+      x: cx,
+      y: cy,
+      vx: 0,
+      vy: 0,
+      size: 16,
+      color,
+      alpha: 0.9,
+      life: 0,
+      maxLife: 0.34,
+      kind: 'ring',
+      rot: 0,
+      vrot: 0,
+    });
+  }
+
+  private spawnSpriteShards(cx: number, cy: number, key: Casino2DSpriteKey, count: number): void {
+    for (let i = 0; i < count; i++) {
+      const ang = -Math.PI * 0.85 + Math.random() * Math.PI * 0.7;
+      const spd = 85 + Math.random() * 135;
+      this.particles.push({
+        x: cx + (Math.random() - 0.5) * 20,
+        y: cy + (Math.random() - 0.5) * 20,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 50,
+        size: 14 + Math.random() * 10,
+        color: '#ffffff',
+        alpha: 1,
+        life: 0,
+        maxLife: 0.48 + Math.random() * 0.22,
+        kind: 'sprite',
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 12,
+        spriteKey: key,
+      });
+    }
+  }
+
+  sync(snap: EngineSnapshot, events: GameEvent[]): void {
+    this.revision++;
+    const explicitAnimUids = new Set<number>();
+
+    if (!this.goldInitialized) {
+      this.displayGold = snap.gold;
+      this.goldInitialized = true;
+    } else if (snap.gold > this.displayGold) {
+      this.goldPop = 1.0;
+    }
+
+    // Detect clean board switch (campaign/calendar switch) so old board coins don't fly across new level
+    const isBoardReset =
+      !this.lastSnap ||
+      this.lastSnap.mode !== snap.mode ||
+      this.lastSnap.campaignId !== snap.campaignId ||
+      this.lastSnap.boardIndex !== snap.boardIndex ||
+      this.lastSnap.calendarIndex !== snap.calendarIndex ||
+      Math.abs(this.lastSnap.stageIndex - snap.stageIndex) > 1;
+
+    if (isBoardReset) {
+      this.flyingCoins = [];
+      this.coinGlides.clear();
+      this.coinSelectLift.clear();
+      this.coinRecoil.clear();
+      this.landingBounce.clear();
+      this.flipAnims.clear();
+      this.mergeAnims = [];
+      this.goalOrbs = [];
+      this.hammerAnims = [];
+      this.debrisCoins = [];
+      this.unlockAnims = [];
+      this.prevCoinMeta.clear();
+      this.displayGold = snap.gold;
+    }
+
+    for (const ev of events) {
+      if (ev.type === 'move') {
+        const dstSlot = snap.slots[ev.dstSlot];
+        if (dstSlot) {
+          // Estimate pre-merge destination start index when move immediately triggers a 10-coin merge in the same tick!
+          const existingBeforeMove = Math.max(0, COINS_PER_SLOT_CAPACITY - ev.movedUids.length);
+          const movedCount = ev.movedUids.length;
+          for (let k = 0; k < movedCount; k++) {
+            const uid = ev.movedUids[k];
+            const dstIdxLive = dstSlot.coins.findIndex((c) => c.uid === uid);
+            const prev = this.prevCoinMeta.get(uid);
+            const dstIdx =
+              dstIdxLive >= 0 ? dstIdxLive : Math.min(COINS_PER_SLOT_CAPACITY - 1, existingBeforeMove + k);
+            const liveCoin = dstIdxLive >= 0 ? dstSlot.coins[dstIdxLive] : null;
+            if (!liveCoin && !prev) continue;
+            const tier = liveCoin ? liveCoin.tier : prev!.tier;
+            const type = liveCoin ? liveCoin.type : prev!.type;
+            const stage = liveCoin ? liveCoin.stage : prev!.stage;
+            const toPt = this.getCoinPos(ev.dstSlot, dstIdx);
+            const startLift = this.coinSelectLift.get(uid) ?? 0;
+            const from = prev ?? this.getCoinPos(ev.srcSlot, Math.max(0, ev.srcStartIdx + k));
+            const fromX = from.x;
+            const fromY = from.y - startLift * (this.table ? 12 : 7.5);
+            this.flyingCoins.push({
+              uid,
+              tier,
+              type,
+              stage,
+              fromX,
+              fromY,
+              toX: toPt.x,
+              toY: toPt.y,
+              targetSlot: ev.dstSlot,
+              targetIdx: dstIdx,
+              t: 0,
+              delay: k * (this.table ? 0.052 : 0.024),
+              dur: this.table ? 0.31 : 0.21,
+              arcH: 40 + Math.min(44, Math.hypot(toPt.x - fromX, toPt.y - fromY) * 0.16),
+              fromDeal: false,
+              source: { slot: ev.srcSlot, index: prev?.idx ?? Math.max(0, ev.srcStartIdx + k) },
+              startScale: 1 + startLift * (this.table ? LIFT_SCALE : 0.06),
+              startLift,
+            });
+            this.coinSelectLift.set(uid, 0);
+            explicitAnimUids.add(uid);
+          }
+        }
+      } else if (ev.type === 'deal') {
+        let waveIdx = 0;
+        for (const ds of ev.dealtSlots) {
+          const slot = snap.slots[ds.slotIndex];
+          if (!slot) continue;
+          const addedCount = ds.addedUids.length;
+          for (let ai = 0; ai < addedCount; ai++) {
+            const uid = ds.addedUids[ai];
+            const coinIdxLive = slot.coins.findIndex((c) => c.uid === uid);
+            const coinIdx =
+              coinIdxLive >= 0
+                ? coinIdxLive
+                : Math.min(COINS_PER_SLOT_CAPACITY - 1, COINS_PER_SLOT_CAPACITY - addedCount + ai);
+            const c = coinIdxLive >= 0 ? slot.coins[coinIdxLive] : null;
+            const toPt = this.getCoinPos(ds.slotIndex, coinIdx);
+            this.flyingCoins.push({
+              uid,
+              tier: c ? c.tier : (slot.coins[0]?.tier ?? 1),
+              type: c ? c.type : CoinType.Default,
+              stage: c ? c.stage : 0,
+              fromX: this.layout.dealCx + (Math.random() - 0.5) * 42,
+              fromY: this.layout.dealCy - 12,
+              toX: toPt.x,
+              toY: toPt.y,
+              targetSlot: ds.slotIndex,
+              targetIdx: coinIdx,
+              t: 0,
+              delay: waveIdx * 0.026,
+              dur: 0.28,
+              arcH: 60,
+              fromDeal: true,
+              startScale: 0.58,
+              startLift: 0,
+            });
+            explicitAnimUids.add(uid);
+            waveIdx++;
+          }
+        }
+      } else if (ev.type === 'merge') {
+        const r = this.layout.slotRects[ev.slotIndex];
+        if (r) {
+          const removedSet = new Set<number>(ev.removedUids);
+          const flyingRemovedUids = new Set<number>();
+          let arrivalDelay = 0;
+          for (const fc of this.flyingCoins) {
+            if (removedSet.has(fc.uid) && fc.targetSlot === ev.slotIndex) {
+              flyingRemovedUids.add(fc.uid);
+              const rem = Math.max(0, fc.delay) + fc.dur * (1 - fc.t);
+              if (rem > arrivalDelay) arrivalDelay = rem;
+            }
+          }
+          // Seat ALL 10 removed coins cleanly top-to-bottom (grooves 0..9) INSIDE the merge slot!
+          const oldCoins: MergeAnim['oldCoins'] = [];
+          const count = Math.max(1, ev.removedUids.length);
+          for (let k = 0; k < count; k++) {
+            const uid = ev.removedUids[k];
+            const meta = this.prevCoinMeta.get(uid);
+            const p = this.getCoinPos(ev.slotIndex, Math.min(COINS_PER_SLOT_CAPACITY - 1, k));
+            oldCoins.push({
+              uid,
+              x: p.x,
+              y: p.y,
+              size: p.size,
+              type: meta ? meta.type : CoinType.Default,
+              tier: meta ? meta.tier : ev.fromTier,
+              stage: meta ? meta.stage : 0,
+            });
+          }
+          const spawnedSet = new Set<number>(ev.spawnedUids);
+          for (const uid of ev.spawnedUids) explicitAnimUids.add(uid);
+          const matchesGoal = snap.goals.some((g) => g.coinTier === ev.toTier || g.coinTier === ev.fromTier);
+          this.mergeAnims.push({
+            slotIndex: ev.slotIndex,
+            cx: r.x + r.w * 0.5,
+            cy: r.y + r.h * 0.44,
+            t: 0,
+            startDelay: arrivalDelay > 0 ? arrivalDelay + 0.02 : 0,
+            fromTier: ev.fromTier,
+            toTier: ev.toTier,
+            isNewTier: ev.isNewTier,
+            matchesGoal,
+            waveSparkIdx: 0,
+            flashFired: false,
+            flyingRemovedUids,
+            oldCoins,
+            spawnedUids: spawnedSet,
+          });
+        }
+      } else if (ev.type === 'reveal_hidden') {
+        for (const uid of ev.uids) {
+          this.flipAnims.set(uid, { t: 0 });
+          const meta = this.prevCoinMeta.get(uid);
+          if (meta) this.spawnBurst(meta.x, meta.y, 7, '#a8e6ff');
+        }
+      } else if (
+        ev.type === 'slot_unlocked' ||
+        (this.table &&
+          ev.type === 'booster_used' &&
+          ev.booster === BoosterType.RentSlot &&
+          ev.slotIndex !== undefined &&
+          this.table.visibleLid(ev.slotIndex) !== null)
+      ) {
+        if (ev.slotIndex === undefined) continue;
+        const r = this.layout.slotRects[ev.slotIndex];
+        if (r) {
+          this.spawnBurst(r.x + r.w * 0.5, r.y + r.h * 0.5, 14, '#7aff95');
+          this.unlockAnims.push({
+            slotIndex: ev.slotIndex,
+            t: 0,
+            kind: this.table?.visibleLid(ev.slotIndex) ?? Lid.Lock,
+            lidKey: 'lid_wood_plain',
+            hadLock: true,
+          });
+          this.boardShake = Math.max(this.boardShake, 4.2);
+          this.boardShakeT = 0.2;
+        }
+      } else if (ev.type === 'mistake') {
+        this.lockShake.set(ev.slotIndex, 1.0);
+      } else if (ev.type === 'mechanic_hit') {
+        const r = this.layout.slotRects[ev.slotIndex];
+        if (r) {
+          const cx = r.x + r.w * 0.5;
+          const cy = r.y + r.h * 0.44;
+          this.spawnBurst(cx, cy, 10, ev.kind === 'ice' ? '#9be8ff' : '#ffd86b');
+          if (ev.kind === 'ice') this.spawnSpriteShards(cx, cy, 'obs_ice', 5);
+          else if (ev.kind === 'curtain') this.spawnSpriteShards(cx, cy, 'obs_curtain_tassel', 3);
+        }
+      } else if (ev.type === 'booster_used') {
+        if (ev.booster === BoosterType.Hammer && typeof ev.slotIndex === 'number') {
+          const r = this.layout.slotRects[ev.slotIndex];
+          if (r) {
+            this.hammerAnims.push({
+              slotIndex: ev.slotIndex,
+              x: r.x + r.w * 0.5,
+              y: r.y + r.h * 0.45,
+              t: 0,
+              hitFired: false,
+            });
+            // Turn smashed coins from prevCoinMeta in that slot into spinning flying debris!
+            for (const [, meta] of this.prevCoinMeta) {
+              if (meta.slot === ev.slotIndex) {
+                const ang = -Math.PI * 0.85 + Math.random() * Math.PI * 0.7;
+                const spd = 140 + Math.random() * 190;
+                this.debrisCoins.push({
+                  x: meta.x,
+                  y: meta.y,
+                  vx: Math.cos(ang) * spd,
+                  vy: Math.sin(ang) * spd - 90,
+                  rot: 0,
+                  vrot: (Math.random() - 0.5) * 14,
+                  size: meta.size,
+                  type: meta.type,
+                  tier: meta.tier,
+                  stage: meta.stage,
+                  life: 0,
+                  maxLife: 0.48 + Math.random() * 0.2,
+                });
+              }
+            }
+          }
+        } else {
+          this.boardShake = Math.max(this.boardShake, 4.0);
+          this.boardShakeT = 0.18;
+        }
+      }
+    }
+
+    // Zero-Teleport Guarantee: Any existing coin whose target (x,y) changed (Shuffle / Reverse / Undo / shift) glides smoothly!
+    const nextMeta = new Map<number, CachedCoinMeta>();
+    for (const sm of snap.slots) {
+      for (let i = 0; i < sm.coins.length; i++) {
+        const c = sm.coins[i];
+        const pt = this.getCoinPos(sm.index, i);
+        const prev = this.prevCoinMeta.get(c.uid);
+        if (!isBoardReset && prev && !explicitAnimUids.has(c.uid)) {
+          const dist = Math.hypot(pt.x - prev.x, pt.y - prev.y);
+          if (dist > 2.5) {
+            this.coinGlides.set(c.uid, {
+              fromX: prev.x,
+              fromY: prev.y,
+              t: 0,
+              dur: Math.min(0.32, Math.max(0.16, dist / 950)),
+              arcH: prev.slot !== sm.index ? Math.min(54, 18 + dist * 0.14) : 0,
+            });
+          }
+        }
+        nextMeta.set(c.uid, {
+          x: pt.x,
+          y: pt.y,
+          size: pt.size,
+          slot: sm.index,
+          idx: i,
+          type: c.type,
+          tier: c.tier,
+          stage: c.stage,
+        });
+        if (explicitAnimUids.has(c.uid)) {
+          this.landingBounce.delete(c.uid);
+        }
+      }
+    }
+    this.prevCoinMeta = nextMeta;
+    this.lastSnap = snap;
+  }
+
+  update(
+    dt: number,
+    st?: { showTitle: boolean; drawerOpen: boolean; modalOpen: boolean; snap: EngineSnapshot },
+  ): void {
+    // 1. Tactile spring physics on the 3-layer nested 2.5D "发币" plunger button!
+    const targetPress = this.dealHeld ? 0.94 : 0.0;
+    const stiffness = this.dealHeld ? 360 : 250;
+    const damping = this.dealHeld ? 26 : 13.5; // juicy tactile rebound overshoot!
+    const acc = (targetPress - this.dealPressPos) * stiffness - this.dealPressVel * damping;
+    this.dealPressVel += acc * dt;
+    this.dealPressPos += this.dealPressVel * dt;
+    if (!this.dealHeld && Math.abs(this.dealPressPos) < 0.002 && Math.abs(this.dealPressVel) < 0.01) {
+      this.dealPressPos = 0;
+      this.dealPressVel = 0;
+    }
+    this.dealPressPos = Math.max(-0.18, Math.min(1.06, this.dealPressPos));
+
+    if (this.dealBurstFlash > 0) this.dealBurstFlash = Math.max(0, this.dealBurstFlash - dt * 3.8);
+    if (this.propBounce > 0) this.propBounce = Math.max(0, this.propBounce - dt * 3.2);
+    if (this.goldPop > 0) this.goldPop = Math.max(0, this.goldPop - dt * 4.5);
+    if (this.goalPop > 0) this.goalPop = Math.max(0, this.goalPop - dt * 4.2);
+    if (this.boardShakeT > 0) {
+      this.boardShakeT = Math.max(0, this.boardShakeT - dt);
+      if (this.boardShakeT === 0) this.boardShake = 0;
+    }
+
+    // 2. Crisp deterministic UI blend transitions (200ms — snappy, smooth, ZERO lingering ghost tail!)
+    if (st) {
+      const step200 = dt / 0.2;
+      if (st.showTitle) this.titleBlend = Math.min(1, this.titleBlend + step200);
+      else this.titleBlend = Math.max(0, this.titleBlend - step200);
+
+      const step180 = dt / 0.18;
+      if (st.drawerOpen) this.drawerBlend = Math.min(1, this.drawerBlend + step180);
+      else this.drawerBlend = Math.max(0, this.drawerBlend - step180);
+
+      if (st.modalOpen) this.modalBlend = Math.min(1, this.modalBlend + step180);
+      else this.modalBlend = Math.max(0, this.modalBlend - step180);
+
+      // Rolling gold balance counter
+      const diffG = st.snap.gold - this.displayGold;
+      if (Math.abs(diffG) < 0.8) this.displayGold = st.snap.gold;
+      else this.displayGold += diffG * Math.min(1, dt * 12);
+
+      // Per-slot highlight glow & per-coin continuous spring selection lift!
+      const snap = st.snap;
+      for (let s = 0; s < 15; s++) {
+        const isSel = snap.selectedSlot === s;
+        const isTgt = this.isDestination(s);
+        const isHint = Boolean(this.hintSlots && (this.hintSlots[0] === s || this.hintSlots[1] === s));
+        const target = isSel || isTgt || isHint ? 1 : 0;
+        this.slotHighlightTarget[s] = target;
+        this.slotHighlightAlpha[s] += (target - this.slotHighlightAlpha[s]) * Math.min(1, dt * 14);
+        if (Math.abs(target - this.slotHighlightAlpha[s]) < 0.005) this.slotHighlightAlpha[s] = target;
+
+        const sm = snap.slots[s];
+        if (!sm) continue;
+        for (let ci = 0; ci < sm.coins.length; ci++) {
+          const uid = sm.coins[ci].uid;
+          const inSel =
+            isSel && snap.selectedRange !== null && ci >= snap.selectedRange.start && ci <= snap.selectedRange.end;
+          const cur = this.coinSelectLift.get(uid) ?? 0;
+          const tgt = inSel ? 1 : 0;
+          const next = cur + (tgt - cur) * Math.min(1, dt * (inSel ? 18 : 14));
+          if (Math.abs(tgt - next) < 0.004) {
+            if (tgt === 0) this.coinSelectLift.delete(uid);
+            else this.coinSelectLift.set(uid, 1);
+          } else {
+            this.coinSelectLift.set(uid, next);
+          }
+        }
+      }
+
+      // Smooth booster card armed lift
+      const isCal = snap.mode === GameMode.CalendarSingle;
+      const bTypes = isCal
+        ? [BoosterType.Undo, BoosterType.Reverse, BoosterType.FreeMove, BoosterType.Hammer, BoosterType.Shuffle]
+        : [
+            BoosterType.Hammer,
+            BoosterType.Shuffle,
+            BoosterType.FreeMove,
+            BoosterType.RentSlot,
+            BoosterType.Reverse,
+          ];
+      for (let i = 0; i < 5; i++) {
+        const tgt = snap.activeBooster === bTypes[i] ? 1 : 0;
+        this.boosterCardLift[i] += (tgt - this.boosterCardLift[i]) * Math.min(1, dt * 15);
+      }
+    }
+
+    // 3. Flying coins (trigger squash + stack-recoil ripple on arrival!)
+    for (let i = this.flyingCoins.length - 1; i >= 0; i--) {
+      const fc = this.flyingCoins[i];
+      if (fc.delay > 0) {
+        fc.delay -= dt;
+        continue;
+      }
+      fc.t += dt / fc.dur;
+      if (fc.t >= 1) {
+        this.landingBounce.set(fc.uid, 1.0);
+        // Cascade subtle groove recoil to coins behind the landed coin!
+        const dstSlot = this.lastSnap?.slots[fc.targetSlot];
+        if (dstSlot) {
+          for (let k = Math.max(0, fc.targetIdx - 3); k < fc.targetIdx; k++) {
+            const behind = dstSlot.coins[k];
+            if (behind) {
+              const strength = 1 - (fc.targetIdx - k) * 0.28;
+              this.coinRecoil.set(behind.uid, Math.max(this.coinRecoil.get(behind.uid) ?? 0, strength));
+            }
+          }
+        }
+        this.flyingCoins.splice(i, 1);
+      }
+    }
+
+    // 4. Smooth zero-teleport glides
+    for (const [uid, g] of this.coinGlides) {
+      g.t += dt / g.dur;
+      if (g.t >= 1) {
+        this.coinGlides.delete(uid);
+        this.landingBounce.set(uid, 0.55);
+      }
+    }
+
+    // 5. 4-Phase Silky Wave-Ripple Merge Choreography (arrival wait -> wave sweep -> magnetic collapse -> candy starburst -> elastic fan-out)
+    for (let i = this.mergeAnims.length - 1; i >= 0; i--) {
+      const ma = this.mergeAnims[i];
+      ma.t += dt;
+      const lt = ma.t - ma.startDelay;
+      if (lt < 0) continue; // Phase 0: waiting smoothly while incoming moved/dealt coins land into the slot!
+      // Phase 1: Spawn luminous cream-gold candy sparkles right as each coin 0..N-1 crests its wave!
+      while (ma.waveSparkIdx < ma.oldCoins.length && lt >= ma.waveSparkIdx * 0.019 + 0.055) {
+        const oc = ma.oldCoins[ma.waveSparkIdx];
+        for (let k = 0; k < 2; k++) {
+          const ang = -Math.PI * 0.5 + (k === 0 ? -0.95 : 0.95) + (Math.random() - 0.5) * 0.45;
+          const spd = 46 + Math.random() * 52;
+          this.particles.push({
+            x: oc.x + (k === 0 ? -oc.size * 0.34 : oc.size * 0.34),
+            y: oc.y - 6,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd - 18,
+            size: 4.2 + Math.random() * 2.8,
+            color: k === 0 ? '#ffffff' : '#ffe86b',
+            alpha: 0.96,
+            life: 0,
+            maxLife: 0.28 + Math.random() * 0.14,
+            kind: 'star',
+            rot: Math.random() * Math.PI,
+            vrot: (Math.random() - 0.5) * 8,
+          });
+        }
+        ma.waveSparkIdx++;
+      }
+      // Phase 3: Candy starburst + soft micro-shake + optional Goal Resonance Comet!
+      if (!ma.flashFired && lt >= 0.39) {
+        ma.flashFired = true;
+        this.spawnBurst(ma.cx, ma.cy, ma.isNewTier ? 22 : 16, ma.isNewTier ? '#fff078' : '#ffe55c');
+        this.boardShake = Math.max(this.boardShake, ma.isNewTier ? 3.8 : 2.2);
+        this.boardShakeT = 0.18;
+        this.propBounce = 1.0;
+        if (ma.matchesGoal || ma.isNewTier) {
+          const side = ma.cx < this.layout.W * 0.5 ? -44 : 44;
+          this.goalOrbs.push({
+            tier: ma.toTier,
+            fromX: ma.cx,
+            fromY: ma.cy,
+            ctrlX: (ma.cx + this.goalPlaqueCx) * 0.5 + side,
+            ctrlY: Math.min(ma.cy, this.goalPlaqueCy) - 24,
+            toX: this.goalPlaqueCx,
+            toY: this.goalPlaqueCy,
+            t: 0,
+            dur: 0.42,
+          });
+        }
+      }
+      if (lt >= 0.72) {
+        this.mergeAnims.splice(i, 1);
+      }
+    }
+
+    // 5b. Goal resonance comet arcs flying up into the 9-sliced Goal Plaque!
+    for (let i = this.goalOrbs.length - 1; i >= 0; i--) {
+      const go = this.goalOrbs[i];
+      go.t += dt / go.dur;
+      if (go.t >= 1) {
+        this.goalPop = 1.0;
+        this.spawnBurst(go.toX, go.toY, 9, '#ffe975');
+        this.goalOrbs.splice(i, 1);
+      } else if (Math.random() < 0.55) {
+        const u = easeInOutCubic(go.t);
+        const inv = 1 - u;
+        const px = inv * inv * go.fromX + 2 * inv * u * go.ctrlX + u * u * go.toX;
+        const py = inv * inv * go.fromY + 2 * inv * u * go.ctrlY + u * u * go.toY;
+        this.particles.push({
+          x: px + (Math.random() - 0.5) * 6,
+          y: py + (Math.random() - 0.5) * 6,
+          vx: (Math.random() - 0.5) * 18,
+          vy: 15 + Math.random() * 18,
+          size: 3.8 + Math.random() * 2.5,
+          color: '#fff6b3',
+          alpha: 0.9,
+          life: 0,
+          maxLife: 0.22,
+          kind: 'dot',
+          rot: 0,
+          vrot: 0,
+        });
+      }
+    }
+
+    // 6. Hidden card-flip reveals
+    for (const [uid, fa] of this.flipAnims) {
+      fa.t += dt;
+      if (fa.t >= 0.28) this.flipAnims.delete(uid);
+    }
+
+    // 7. Swinging Hammer smash animations
+    for (let i = this.hammerAnims.length - 1; i >= 0; i--) {
+      const ha = this.hammerAnims[i];
+      ha.t += dt;
+      if (!ha.hitFired && ha.t >= 0.17) {
+        ha.hitFired = true;
+        this.spawnBurst(ha.x, ha.y, 16, '#ffd25a');
+        this.boardShake = Math.max(this.boardShake, 7.5);
+        this.boardShakeT = 0.24;
+        this.propBounce = 1.0;
+      }
+      if (ha.t >= 0.44) this.hammerAnims.splice(i, 1);
+    }
+
+    // 8. Spinning smashed coin debris
+    for (let i = this.debrisCoins.length - 1; i >= 0; i--) {
+      const dc = this.debrisCoins[i];
+      dc.life += dt;
+      if (dc.life >= dc.maxLife) {
+        this.debrisCoins.splice(i, 1);
+        continue;
+      }
+      dc.x += dc.vx * dt;
+      dc.y += dc.vy * dt;
+      dc.vy += 680 * dt;
+      dc.rot += dc.vrot * dt;
+    }
+
+    // 9. Landing bounce, stack recoil, lock rattles, unlock flips
+    for (const [uid, v] of this.landingBounce) {
+      const nv = v - dt * 5.8;
+      if (nv <= 0) this.landingBounce.delete(uid);
+      else this.landingBounce.set(uid, nv);
+    }
+    for (const [uid, v] of this.coinRecoil) {
+      const nv = v - dt * 7.5;
+      if (nv <= 0) this.coinRecoil.delete(uid);
+      else this.coinRecoil.set(uid, nv);
+    }
+    for (const [idx, v] of this.lockShake) {
+      const nv = v - dt * 4.5;
+      if (nv <= 0) this.lockShake.delete(idx);
+      else this.lockShake.set(idx, nv);
+    }
+    for (let i = this.unlockAnims.length - 1; i >= 0; i--) {
+      this.unlockAnims[i].t += dt * 2.4;
+      if (this.unlockAnims[i].t >= 1) this.unlockAnims.splice(i, 1);
+    }
+
+    // 10. Particles
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      const u = p.life / p.maxLife;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += (p.kind === 'sprite' ? 460 : 260) * dt;
+      p.rot += p.vrot * dt;
+      p.alpha = 1 - u * u;
+      if (p.kind === 'ring') p.size += 195 * dt;
+    }
+  }
+
+  hitTest(x: number, y: number): HitRegion2D | null {
+    for (let i = this.hits.length - 1; i >= 0; i--) {
+      const h = this.hits[i];
+      if (x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h) return h;
+    }
+    return null;
+  }
+
+  pickBoard(
+    x: number,
+    y: number,
+    snap: EngineSnapshot,
+    preferCoinPick: boolean,
+  ): { kind: 'deal_button' } | { kind: 'slot'; slotIndex: number; coinIdx?: number; isQuickRent?: boolean } | null {
+    const L = this.layout;
+    if (snap.mode === GameMode.MainCampaign) {
+      const dx = Math.abs(x - L.dealCx);
+      const dy = Math.abs(y - L.dealCy);
+      if (dx <= L.dealW * 0.54 && dy <= L.dealH * 0.68) {
+        return { kind: 'deal_button' };
+      }
+    }
+
+    const quickRentIdx = this.findQuickRentSlotIndex(snap);
+    if (this.table) {
+      const layout = L as EnamelLayout;
+      const slotIndex = slotAt(layout, x, y);
+      if (slotIndex < 0) return null;
+      if (slotIndex === quickRentIdx) return { kind: 'slot', slotIndex, isQuickRent: true };
+      if (preferCoinPick) {
+        for (let coinIdx = snap.slots[slotIndex].coins.length - 1; coinIdx >= 0; coinIdx--) {
+          if (hitsCoin(layout, x, y, slotIndex, coinIdx)) return { kind: 'slot', slotIndex, coinIdx };
+        }
+      }
+      return { kind: 'slot', slotIndex };
+    }
+    for (let i = 0; i < L.slotRects.length; i++) {
+      const r = L.slotRects[i];
+      if (x >= r.x - 4 && x <= r.x + r.w + 4 && y >= r.y - 12 && y <= r.y + r.h + 4) {
+        const sm = snap.slots[i];
+        if (i === quickRentIdx) {
+          return { kind: 'slot', slotIndex: i, isQuickRent: true };
+        }
+        if (preferCoinPick && sm && sm.coins.length > 0) {
+          for (let ci = sm.coins.length - 1; ci >= 0; ci--) {
+            const pt = this.getCoinPos(i, ci);
+            if (Math.hypot(x - pt.x, y - pt.y) <= pt.size * 0.55) {
+              return { kind: 'slot', slotIndex: i, coinIdx: ci };
+            }
+          }
+        }
+        return { kind: 'slot', slotIndex: i };
+      }
+    }
+    return null;
+  }
+
+  private addHit(id: string, x: number, y: number, w: number, h: number, payload?: any): void {
+    this.hits.push({ id, x, y, w, h, payload });
+  }
+
+  private drawSprite(key: Casino2DSpriteKey, x: number, y: number, w: number, h: number, rot = 0, alpha = 1): void {
+    const im = this.sprites[key];
+    if (!im) return;
+    const ctx = this.ctx;
+    ctx.save();
+    if (alpha < 1) ctx.globalAlpha *= alpha;
+    if (rot !== 0) {
+      ctx.translate(x + w * 0.5, y + h * 0.5);
+      ctx.rotate(rot);
+      ctx.drawImage(im, -w * 0.5, -h * 0.5, w, h);
+    } else {
+      ctx.drawImage(im, x, y, w, h);
+    }
+    ctx.restore();
+  }
+
+  private drawSpriteFit(
+    key: Casino2DSpriteKey,
+    cx: number,
+    cy: number,
+    maxW: number,
+    maxH: number,
+    rot = 0,
+    alpha = 1,
+  ): { w: number; h: number } {
+    const dims = CASINO_2D_DIMS[key];
+    const sc = Math.min(maxW / dims[0], maxH / dims[1]);
+    const w = dims[0] * sc;
+    const h = dims[1] * sc;
+    this.drawSprite(key, cx - w * 0.5, cy - h * 0.5, w, h, rot, alpha);
+    return { w, h };
+  }
+
+  /**
+   * True 9-slice renderer preserving exact 1:1 corner radius & uniform stroke width on variable-ratio
+   * vertical slot tiles (`lid_wood_plain`, `tile_green_blank`, `tile_orange_blank`) and horizontal capsules (`hud_coin_pill`)!
+   */
+  private draw9Slice(
+    key: Casino2DSpriteKey,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    srcCapX: number,
+    srcCapY: number,
+    dstCap: number,
+    alpha = 1,
+  ): void {
+    const im = this.sprites[key];
+    if (!im) return;
+    const ctx = this.ctx;
+    const sw = im.width;
+    const sh = im.height;
+    const sx0 = 0;
+    const sx1 = Math.min(srcCapX, sw * 0.45);
+    const sx2 = Math.max(sx1 + 1, sw - sx1);
+    const sy0 = 0;
+    const sy1 = Math.min(srcCapY, sh * 0.45);
+    const sy2 = Math.max(sy1 + 1, sh - sy1);
+
+    const dcX = Math.min(dstCap, w * 0.45);
+    const dcY = Math.min(dstCap, h * 0.45);
+    const dx0 = x;
+    const dx1 = x + dcX;
+    const dx2 = x + w - dcX;
+    const dy0 = y;
+    const dy1 = y + dcY;
+    const dy2 = y + h - dcY;
+
+    const sxs = [sx0, sx1, sx2, sw];
+    const sys = [sy0, sy1, sy2, sh];
+    const dxs = [dx0, dx1, dx2, x + w];
+    const dys = [dy0, dy1, dy2, y + h];
+
+    ctx.save();
+    if (alpha < 1) ctx.globalAlpha *= alpha;
+    for (let r = 0; r < 3; r++) {
+      const shSeg = sys[r + 1] - sys[r];
+      const dhSeg = dys[r + 1] - dys[r];
+      if (shSeg <= 0.5 || dhSeg <= 0.5) continue;
+      for (let c = 0; c < 3; c++) {
+        const swSeg = sxs[c + 1] - sxs[c];
+        const dwSeg = dxs[c + 1] - dxs[c];
+        if (swSeg <= 0.5 || dwSeg <= 0.5) continue;
+        ctx.drawImage(im, sxs[c], sys[r], swSeg, shSeg, dxs[c], dys[r], dwSeg, dhSeg);
+      }
+    }
+    ctx.restore();
+  }
+
+  /** Clean, aspect-accurate horizontal pill capsule with uniform warm-cocoa stroke at ANY width! */
+  private drawCleanCapsule(x: number, y: number, w: number, h: number): void {
+    const ctx = this.ctx;
+    const r = h * 0.5;
+    ctx.save();
+    // Subtle crisp lower rim shadow
+    rrPath(ctx, x, y + 2, w, h, r);
+    ctx.fillStyle = 'rgba(130, 96, 68, 0.22)';
+    ctx.fill();
+    // Luminous cream body
+    rrPath(ctx, x, y, w, h, r);
+    ctx.fillStyle = '#fffcf4';
+    ctx.fill();
+    ctx.strokeStyle = INK_DARK;
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private coverKind(sm: SlotModel, quickRentIdx: number) {
+    if (sm.index === quickRentIdx || sm.state === SlotState.RentLocked) return Lid.Hourglass;
+    if (sm.state === SlotState.Free || sm.state === SlotState.Completed) return Lid.Crown;
+    if (sm.state === SlotState.Purchaseable) return Lid.Star;
+    if (sm.state === SlotState.Locked) return Lid.Lock;
+    return null;
+  }
+
+  private findQuickRentSlotIndex(snap: EngineSnapshot): number {
+    if (snap.mode !== GameMode.MainCampaign) return -1;
+    for (const s of snap.slots) {
+      if (s.state === SlotState.RentLocked) return s.index;
+    }
+    if ((snap.boosterCounts[BoosterType.RentSlot] ?? 0) <= 0) return -1;
+    let sawUnlockable = false;
+    for (const s of snap.slots) {
+      if (s.state === SlotState.Free || s.state === SlotState.Purchaseable) {
+        sawUnlockable = true;
+      } else if (sawUnlockable && s.state === SlotState.Locked) {
+        return s.index;
+      }
+    }
+    return -1;
+  }
+
+  private findPrimaryLockedSlotIndex(snap: EngineSnapshot, quickRentIdx: number): number {
+    const topLeft = snap.slots[10];
+    if (topLeft && topLeft.state === SlotState.Locked && 10 !== quickRentIdx) return 10;
+    for (const s of snap.slots) {
+      if (s.state === SlotState.Locked && s.index !== quickRentIdx) return s.index;
+    }
+    return -1;
+  }
+
+  render(st: Render2DState): void {
+    const ctx = this.ctx;
+    const L = this.layout;
+    if (this.table) {
+      const s = st.snap;
+      const running =
+        this.flyingCoins.length ||
+        this.coinGlides.size ||
+        this.coinSelectLift.size ||
+        this.landingBounce.size ||
+        this.coinRecoil.size ||
+        this.mergeAnims.length ||
+        this.flipAnims.size ||
+        this.goalOrbs.length ||
+        this.hammerAnims.length ||
+        this.debrisCoins.length ||
+        this.particles.length ||
+        this.unlockAnims.length ||
+        this.lockShake.size ||
+        this.boardShakeT ||
+        this.goldPop ||
+        this.goalPop ||
+        this.dealPressVel ||
+        this.dealBurstFlash ||
+        this.slotHighlightAlpha.some((a) => a > 0) ||
+        st.toast ||
+        st.activeHint ||
+        s.activeBooster !== BoosterType.None ||
+        this.drawerBlend ||
+        st.drawerOpen ||
+        this.modalBlend ||
+        this.titleBlend !== Number(st.showTitle) ||
+        s.slots.some((a) => a.state === SlotState.RentOpened);
+      const key = running
+        ? ''
+        : [
+            this.revision,
+            st.showTitle,
+            st.muted,
+            this.loadedCount,
+            this.dealPressPos,
+            Math.round(this.displayGold),
+            Math.ceil(s.timeLeft),
+            s.movesLeft,
+            this.boosterCardLift.map((a) => a.toFixed(2)),
+          ].join('/');
+      if (key && this.idleFrame === key && !this.table.invalidated) return;
+      this.idleFrame = key;
+    }
+    const shake = (this.boardShake * this.boardShakeT) / 0.24;
+    const shakeX = (Math.random() - 0.5) * shake * 1.4,
+      shakeY = (Math.random() - 0.5) * shake;
+    this.shakeX = shakeX;
+    this.shakeY = shakeY;
+    this.hits = [];
+    if (st.drawerOpen) this.lastDrawerTab = st.drawerTab;
+
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    if (this.table) {
+      this.table.begin(
+        st.showTitle
+          ? st.snap.mode === GameMode.CalendarSingle
+            ? '继续挑战'
+            : '开始游戏'
+          : st.snap.mode === GameMode.MainCampaign
+            ? '发币'
+            : '',
+        this.dealPressPos,
+        shakeX,
+        shakeY,
+      );
+    } else this.drawMintCheckerBackground();
+    ctx.save();
+    ctx.translate(shakeX, shakeY);
+    if (!this.table) this.drawSprite('tray_empty', L.trayX, L.trayY, L.trayW, L.trayH);
+    if (this.table && st.showTitle) this.drawDisplayBoard();
+    else {
+      this.drawSlotsAndCoins(st);
+      this.drawMergeAnims();
+      this.drawUnlockAnims();
+      this.drawFlyingCoins(st);
+      this.drawDebrisCoins();
+      this.drawHammerAnims();
+    }
+    if (
+      !st.showTitle &&
+      st.activeHint &&
+      st.activeHint.kind === 'move' &&
+      this.titleBlend < 0.05 &&
+      this.drawerBlend < 0.05
+    ) {
+      this.drawHintArrow(st.activeHint.sourceSlot, st.activeHint.targetSlot, st.clock);
+    }
+    ctx.restore();
+
+    // 4. Gameplay HUD + 3-Layer Nested "发币" Plunger Button (fades smoothly in/out against Title!)
+    const playAlpha = this.table ? (st.showTitle ? 0 : 1) : 1 - this.titleBlend;
+    if (playAlpha > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = playAlpha;
+      if (this.table) {
+        const g = this.enamel.header(
+          L,
+          st,
+          this.qaGoalsOverride,
+          this.displayGold,
+          this.goldPop,
+          this.goalPop,
+          playAlpha > 0.5,
+        );
+        this.goalPlaqueCx = L.W / 2;
+        this.goalPlaqueCy = g;
+      } else {
+        if (st.snap.mode === GameMode.MainCampaign) {
+          this.drawSplitDealButton(st.clock, playAlpha);
+        }
+        this.drawTopHud(st, playAlpha > 0.5);
+      }
+      this.drawBottomDock(st, playAlpha > 0.5);
+      ctx.restore();
+    }
+
+    // 5. Title Overlay (slides & fades smoothly — ZERO 1-frame hard cut!)
+    if (this.table ? st.showTitle : this.titleBlend > 0.01) {
+      if (this.table) this.enamel.title(L, st, 1);
+      else this.drawTitleOverlay(st, this.titleBlend);
+    }
+
+    // 6. Calendar / No-Moves Modals (smooth scale+fade)
+    if (!st.showTitle && this.modalBlend > 0.01) {
+      if (st.snap.mode === GameMode.CalendarSingle && st.snap.calendarStatus !== 'playing') {
+        this.drawCalendarEndModal(st, this.modalBlend);
+      } else if (st.snap.mode === GameMode.MainCampaign && st.snap.isNoMoreMoves) {
+        this.drawNoMovesModal(this.modalBlend);
+      }
+    }
+
+    // 7. VFX Sparkles, Shards & Goal Resonance Comets
+    this.drawGoalOrbs();
+    this.drawParticles();
+
+    // 8. Drawer Modal (smooth spring scale+fade!) & Toast Banner
+    if (this.drawerBlend > 0.01) {
+      this.drawDrawerModal(st, this.drawerBlend);
+    }
+    if (st.toast && st.toast.alpha > 0.01) {
+      this.drawToast(st.toast);
+    }
+
+    ctx.restore();
+    this.table?.draw();
+  }
+
+  private drawDisplayBoard() {
+    // Illustrative arrangement on the menu only. Rows in the engine run bottom to top.
+    const groups = [
+      '2222333',
+      '555',
+      '',
+      '6666444',
+      '1111333',
+      '2222444',
+      '1111666',
+      '4444333',
+      '6666222',
+      '5555111',
+      '2222',
+      '333111',
+      '',
+      'L',
+      'L',
+    ];
+    groups.forEach((stack, i) => {
+      if (stack === 'L') return this.table!.cover(i, Lid.Lock);
+      [...stack].forEach((t, j) => {
+        this.drawMesh(CoinType.Default, Number(t), 0, i, j, j === stack.length - 1);
+      });
+    });
+  }
+
+  private drawMintCheckerBackground(): void {
+    const ctx = this.ctx;
+    const { W, H } = this.layout;
+    // Exact sampled Scheme-C fresh spring-mint gingham (#d6f8dd / #c4f0d2) — crisp, juicy, youthful, ZERO washed-out pale veil!
+    const tile = Math.max(40, Math.round(W / 8.5));
+    ctx.fillStyle = '#d6f8dd';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#c4f0d2';
+    const cols = Math.ceil(W / tile) + 1;
+    const rows = Math.ceil(H / tile) + 1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = r & 1; c < cols; c += 2) {
+        ctx.fillRect(c * tile, r * tile, tile, tile);
+      }
+    }
+    // Whisper-light vertical airiness without desaturating the crisp mint gingham
+    const sheen = ctx.createLinearGradient(0, 0, 0, H);
+    sheen.addColorStop(0, 'rgba(255, 255, 255, 0.10)');
+    sheen.addColorStop(0.55, 'rgba(255, 255, 255, 0.0)');
+    sheen.addColorStop(1, 'rgba(24, 156, 108, 0.05)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  private isDestination(slot: number) {
+    return (
+      this.validTargetSlots.has(slot) ||
+      (this.table !== null && this.flyingCoins.some((f) => !f.fromDeal && f.targetSlot === slot))
+    );
+  }
+
+  private drawSlotsAndCoins(st: Render2DState): void {
+    const ctx = this.ctx;
+    const { snap, clock } = st;
+    const quickRentIdx = this.findQuickRentSlotIndex(snap);
+    const primaryLockIdx = this.findPrimaryLockedSlotIndex(snap, quickRentIdx);
+
+    // Hide flying coins AND newly spawned coins during Phases 0-2 of their Wave-Merge choreography!
+    const hiddenUids = new Set<number>();
+    for (const fc of this.flyingCoins) hiddenUids.add(fc.uid);
+    const spawningState = new Map<number, { sc: number; fromX: number; fromY: number; u: number }>();
+    for (const ma of this.mergeAnims) {
+      const lt = ma.t - ma.startDelay;
+      if (lt < 0.4) {
+        for (const uid of ma.spawnedUids) hiddenUids.add(uid);
+      } else {
+        const u = Math.min(1, (lt - 0.4) / 0.28);
+        const sc = 0.24 + 0.76 * easeOutBack(u, 2.2);
+        for (const uid of ma.spawnedUids) {
+          spawningState.set(uid, { sc, fromX: ma.cx, fromY: ma.cy, u: easeOutCubic(u) });
+        }
+      }
+    }
+
+    const drawOrder = [10, 11, 12, 13, 14, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4];
+
+    for (const slotIdx of drawOrder) {
+      const sm = snap.slots[slotIdx];
+      const r = this.layout.slotRects[slotIdx];
+      if (!sm || !r) continue;
+
+      const isValidTarget = this.isDestination(slotIdx);
+      const hlAlpha = this.slotHighlightAlpha[slotIdx] ?? 0;
+
+      if (this.table) {
+        if (hlAlpha > 0.01)
+          this.enamel.focus(
+            this.table.shade,
+            this.layout as EnamelLayout,
+            slotIdx,
+            hlAlpha,
+            isValidTarget || this.hintSlots?.[1] === slotIdx,
+            clock,
+          );
+        const kind = this.coverKind(sm, quickRentIdx);
+        if (kind !== null) {
+          const u = this.lockShake.get(slotIdx) ?? 0;
+          const shake = Math.sin(u * 18) * 4 * u;
+          this.table.cover(slotIdx, kind, shake);
+          if (kind !== Lid.Lock) this.enamel.offer({ ...r, x: r.x + shake }, sm, kind === Lid.Hourglass);
+          continue;
+        }
+      }
+      // Smoothly lerped highlight aura (zero hard on/off flash!)
+      if (!this.table && hlAlpha > 0.01) {
+        const pulse = 0.65 + 0.35 * Math.sin(clock * 7.2);
+        ctx.save();
+        ctx.globalAlpha = hlAlpha;
+        rrPath(ctx, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 8);
+        ctx.fillStyle = isValidTarget
+          ? `rgba(104, 240, 122, ${0.2 + 0.14 * pulse})`
+          : `rgba(255, 224, 96, ${0.15 + 0.12 * pulse})`;
+        ctx.fill();
+        ctx.strokeStyle = isValidTarget ? '#48e662' : '#ffe04d';
+        ctx.lineWidth = 2.8;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (slotIdx === quickRentIdx || sm.state === SlotState.RentLocked) {
+        this.drawOrangeRentCover(r, snap.boosterCounts[BoosterType.RentSlot] ?? 0, clock);
+        continue;
+      }
+      if (sm.state === SlotState.Free || sm.state === SlotState.Purchaseable) {
+        this.drawGreenUnlockCover(r, sm, clock);
+        continue;
+      }
+      if (sm.state === SlotState.Locked) {
+        const rattle = this.lockShake.get(slotIdx) ?? 0;
+        const jx = rattle > 0 ? Math.sin(rattle * Math.PI * 6) * 4 * rattle : 0;
+        const isPrimary = slotIdx === primaryLockIdx;
+        // Scheme-C 9-sliced shutters: toasted caramel primary lock lid vs light cream suit lid + 1:1 calm embossed icons!
+        this.draw9Slice(
+          isPrimary ? 'lid_wood_primary' : 'lid_wood_plain',
+          r.x - 0.5 + jx,
+          r.y - 0.5,
+          r.w + 1,
+          r.h + 1,
+          24,
+          28,
+          10,
+        );
+        if (isPrimary) {
+          const padBob = Math.sin(clock * 2.8) * 1.1;
+          this.drawSpriteFit(
+            'icon_padlock',
+            r.x + r.w * 0.5 + jx,
+            r.y + r.h * 0.5 + padBob,
+            r.w * 0.58,
+            r.w * 0.68,
+          );
+        } else {
+          const suitKey = getSuitIconKey(slotIdx, false);
+          if (suitKey) {
+            this.drawSpriteFit(suitKey, r.x + r.w * 0.5 + jx, r.y + r.h * 0.5, r.w * 0.52, r.w * 0.54);
+          }
+        }
+        continue;
+      }
+
+      // Open / RentOpened / Completed -> Draw Upright Standing Coins Top-to-Bottom!
+      const visibleCoins: Array<{ idx: number; coin: SlotModel['coins'][number] }> = [];
+      for (let i = 0; i < sm.coins.length; i++) {
+        if (!hiddenUids.has(sm.coins[i].uid)) {
+          visibleCoins.push({ idx: i, coin: sm.coins[i] });
+        }
+      }
+
+      for (let vi = 0; vi < visibleCoins.length; vi++) {
+        const { idx, coin } = visibleCoins[vi];
+        const pt = this.getCoinPos(slotIdx, idx);
+        const isFront = vi === visibleCoins.length - 1;
+
+        let cx = pt.x;
+        let cy = pt.y;
+        let sx = 1;
+        let sy = 1;
+
+        // Smooth zero-teleport glide (Shuffle / Reverse / Undo / shift)
+        const gl = this.coinGlides.get(coin.uid);
+        if (gl) {
+          const u = easeOutCubic(gl.t);
+          cx = gl.fromX + (pt.x - gl.fromX) * u;
+          cy = gl.fromY + (pt.y - gl.fromY) * u - Math.sin(Math.min(1, gl.t) * Math.PI) * gl.arcH;
+        }
+
+        // Smooth spring selection lift + gentle floating breathe (zero instant jump!)
+        const selLift = this.coinSelectLift.get(coin.uid) ?? 0;
+        if (selLift > 0.002) {
+          const waveBob = Math.sin(clock * 8.5 - idx * 0.45) * 1.6 * selLift;
+          cy -= (this.table ? 0 : selLift * 7.5) + waveBob;
+          sx *= 1 + selLift * LIFT_SCALE;
+          sy *= 1 + selLift * LIFT_SCALE;
+        }
+
+        // Subtle backward groove recoil when a new coin lands in front of this coin
+        const rec = this.coinRecoil.get(coin.uid) ?? 0;
+        if (rec > 0.002) {
+          cy -= Math.sin(rec * Math.PI) * 2.4;
+        }
+
+        // Elastic squash-and-stretch on landing
+        const lb = this.landingBounce.get(coin.uid) ?? 0;
+        if (lb > 0) {
+          const s = Math.sin(lb * Math.PI) * (this.table ? 0.4 : 1);
+          sx *= 1 + s * 0.13;
+          sy *= 1 - s * 0.11;
+          cy += s * 2.5;
+        }
+
+        // Phase 4: Silky elastic pop-in at merge center + smooth groove fan-out into final seat!
+        const sp = spawningState.get(coin.uid);
+        if (sp !== undefined) {
+          cx = sp.fromX + (pt.x - sp.fromX) * sp.u;
+          cy = sp.fromY + (pt.y - sp.fromY) * sp.u;
+          sx *= sp.sc;
+          sy *= sp.sc;
+        }
+
+        // 3D Card-flip Hidden-coin reveal (`scaleX: 1 -> 0 -> 1`)
+        let drawType = coin.type;
+        let drawStage = coin.stage;
+        const fa = this.flipAnims.get(coin.uid);
+        if (fa) {
+          const u = Math.min(1, fa.t / 0.28);
+          if (!this.table) sx *= Math.max(0.06, Math.abs(Math.cos(u * Math.PI)));
+          if (u < 0.5) {
+            drawType = CoinType.Hidden;
+            drawStage = 1;
+          }
+        }
+
+        // The 3D pass draws the contact shadow on the lining before the coins.
+        if (this.table) {
+          this.drawMesh(
+            drawType,
+            coin.tier,
+            drawStage,
+            slotIdx,
+            idx,
+            isFront,
+            sx,
+            sy,
+            cx - pt.x,
+            cy - pt.y,
+            selLift,
+            fa ? Math.PI * Math.min(1, fa.t / 0.28) : 0,
+            gl ? Math.sin(gl.t * Math.PI) : 0,
+          );
+          continue;
+        }
+        if (isFront && !gl) {
+          const shadowAlpha = Math.max(0.04, 0.15 * (1 - selLift * 0.7));
+          ctx.save();
+          ctx.beginPath();
+          ctx.ellipse(
+            pt.x,
+            pt.y + pt.size * 0.43,
+            pt.size * (0.41 - selLift * 0.05),
+            pt.size * 0.095,
+            0,
+            0,
+            Math.PI * 2,
+          );
+          ctx.fillStyle = `rgba(116, 74, 44, ${shadowAlpha.toFixed(3)})`;
+          ctx.fill();
+          ctx.restore();
+        }
+
+        const showNum =
+          isFront &&
+          !(drawType === CoinType.Hidden && drawStage > 0) &&
+          drawType !== CoinType.Rainbow &&
+          (!fa || fa.t >= 0.14);
+        this.drawUprightCoin(drawType, coin.tier, drawStage, cx, cy, pt.size, sx, sy, showNum);
+      }
+
+      this.drawSlotObstaclesAndTags(sm, r, clock);
+    }
+  }
+
+  /**
+   * 4-Phase Ultra-Silky Wave-Ripple Merge Choreography:
+   *   Phase 1 (0.00..0.30s): Rapid sequential wave-ripple down the 10-coin stack ("一排币快速挨个波浪式刷过弹亮")
+   *   Phase 2 (0.24..0.42s): Seamless overlapping magnetic suction into glowing candy core
+   *   Phase 3 (0.40..0.58s): Radiant candy starburst + dual expanding shockwave rings
+   *   Phase 4 (0.41..0.74s): Elastic Tier+1 pop-in & smooth groove fan-out (handled in drawSlotsAndCoins) + Goal Comet!
+   */
+  private drawMergeAnims(): void {
+    const ctx = this.ctx;
+    const stillFlying = new Set<number>();
+    for (const fc of this.flyingCoins) stillFlying.add(fc.uid);
+
+    for (const ma of this.mergeAnims) {
+      const n = ma.oldCoins.length;
+      const lt = ma.t - ma.startDelay;
+
+      // Phase 0 (lt < 0): Render stationary coins seated peacefully in the merge slot while incoming coins fly in!
+      if (lt < 0) {
+        let lastVisible = -1;
+        for (let i = 0; i < n; i++) {
+          if (!stillFlying.has(ma.oldCoins[i].uid)) lastVisible = i;
+        }
+        for (let i = 0; i < n; i++) {
+          const oc = ma.oldCoins[i];
+          if (stillFlying.has(oc.uid)) continue;
+          const lb = this.landingBounce.get(oc.uid) ?? 0;
+          const s = lb > 0 ? Math.sin(lb * Math.PI) : 0;
+          const sx = 1 + s * 0.12;
+          const sy = 1 - s * 0.1;
+          if (this.table)
+            this.drawMesh(oc.type, oc.tier, oc.stage, ma.slotIndex, i, i === lastVisible, sx, sy, 0, s);
+          else
+            this.drawUprightCoin(
+              oc.type,
+              oc.tier,
+              oc.stage,
+              oc.x,
+              oc.y + s * 2.2,
+              oc.size,
+              sx,
+              sy,
+              i === lastVisible,
+            );
+        }
+        continue;
+      }
+
+      if (lt < 0.41) {
+        const collapseStart = 0.23;
+        const collapseDur = 0.17;
+        for (let i = 0; i < n; i++) {
+          const oc = ma.oldCoins[i];
+          // Phase 1: Per-coin staggered wave-ripple bell curve (19ms stagger, 130ms silky pulse down Slot!)
+          const wStart = i * 0.019;
+          const wDur = 0.13;
+          const w = Math.max(0, Math.min(1, (lt - wStart) / wDur));
+          const bell = w > 0 && w < 1 ? Math.sin(w * Math.PI) : 0;
+
+          let x = oc.x;
+          let y = oc.y - bell * 12.0;
+          let sx = 1 + bell * 0.16;
+          let sy = 1 + bell * 0.19;
+          let rot = bell > 0 ? Math.sin(w * Math.PI * 2) * 0.055 : 0;
+
+          // Phase 2: Smooth overlapping magnetic convergence into radiant candy core
+          const cStart = collapseStart + (n - 1 - i) * 0.005;
+          let pullU = 0;
+          if (lt > cStart) {
+            pullU = Math.min(1, (lt - cStart) / collapseDur);
+            const pull = easeInOutCubic(pullU);
+            x = x + (ma.cx - x) * pull;
+            y = y + (ma.cy - y) * pull;
+            const shrink = 1 - pull * 0.34 + Math.sin(pullU * Math.PI) * 0.12;
+            sx *= shrink;
+            sy *= shrink;
+            rot *= 1 - pull;
+          }
+
+          const isFront = i === n - 1;
+          ctx.save();
+          ctx.translate(x, y);
+          if (Math.abs(rot) > 0.001) ctx.rotate(rot);
+          if (this.table)
+            this.drawMesh(
+              oc.type,
+              oc.tier,
+              oc.stage,
+              ma.slotIndex,
+              i,
+              isFront,
+              sx,
+              sy,
+              x - oc.x,
+              y - oc.y + bell * 12,
+              bell,
+              rot,
+            );
+          else this.drawUprightCoin(oc.type, oc.tier, oc.stage, 0, 0, oc.size, sx, sy, isFront && pullU < 0.72);
+
+          if (!this.table && bell > 0.04) {
+            ctx.beginPath();
+            ctx.arc(0, 0, oc.size * 0.47 * sx, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(255, 255, 236, ${(bell * 0.42).toFixed(3)})`;
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        if (lt >= collapseStart) {
+          const gu = Math.min(1, (lt - collapseStart) / collapseDur);
+          ctx.save();
+          ctx.globalAlpha = gu * 0.72;
+          const rad = 16 + gu * 32;
+          const g = ctx.createRadialGradient(ma.cx, ma.cy, 2, ma.cx, ma.cy, rad);
+          g.addColorStop(0, '#ffffff');
+          g.addColorStop(0.5, '#ffe875');
+          g.addColorStop(1, 'rgba(255, 232, 117, 0)');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(ma.cx, ma.cy, rad, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Phase 3: Radiant candy starburst & crisp expanding shockwave ring!
+      if (lt >= 0.37 && lt < 0.59) {
+        const u = (lt - 0.37) / 0.22;
+        const rad = 18 + easeOutCubic(u) * (ma.isNewTier ? 60 : 46);
+        ctx.save();
+        ctx.globalAlpha = (1 - u) * 0.88;
+        const g = ctx.createRadialGradient(ma.cx, ma.cy, 2, ma.cx, ma.cy, rad);
+        g.addColorStop(0, '#ffffff');
+        g.addColorStop(0.42, '#ffea7a');
+        g.addColorStop(1, 'rgba(255, 234, 122, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(ma.cx, ma.cy, rad, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#fff5b8';
+        ctx.lineWidth = Math.max(1.5, (1 - u) * 4.5);
+        ctx.beginPath();
+        ctx.arc(ma.cx, ma.cy, rad * 0.85, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  private drawGoalOrbs(): void {
+    const ctx = this.ctx;
+    for (const go of this.goalOrbs) {
+      const u = easeInOutCubic(Math.min(1, go.t));
+      const inv = 1 - u;
+      const x = inv * inv * go.fromX + 2 * inv * u * go.ctrlX + u * u * go.toX;
+      const y = inv * inv * go.fromY + 2 * inv * u * go.ctrlY + u * u * go.toY;
+      const sc = 0.88 - u * 0.32 + Math.sin(u * Math.PI) * 0.25;
+
+      ctx.save();
+      const g = ctx.createRadialGradient(x, y, 2, x, y, 22 * sc);
+      g.addColorStop(0, 'rgba(255, 250, 210, 0.92)');
+      g.addColorStop(0.55, 'rgba(255, 220, 90, 0.45)');
+      g.addColorStop(1, 'rgba(255, 220, 90, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, 22 * sc, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      if (this.table) this.enamel.token(go.tier, x, y, 13 * sc);
+      else this.drawUprightCoin(CoinType.Default, go.tier, 0, x, y, 26, sc, sc, true);
+    }
+  }
+
+  private drawDebrisCoins(): void {
+    const ctx = this.ctx;
+    for (const dc of this.debrisCoins) {
+      const u = dc.life / dc.maxLife;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - u * u);
+      ctx.translate(dc.x, dc.y);
+      ctx.rotate(dc.rot);
+      const sc = 1 - u * 0.35;
+      if (this.table) {
+        const L = this.layout as EnamelLayout;
+        const point = unproject(L, dc.x, dc.y, 0.6 + Math.sin(u * Math.PI));
+        const w = (DIAMETER * dc.size * sc * (1 - u * u)) / project(L, point).size;
+        this.table.batch.put(dc.type, dc.tier, dc.stage, point, w, w, true, u * 7, COIN_TILT, dc.rot);
+      } else this.drawUprightCoin(dc.type, dc.tier, dc.stage, 0, 0, dc.size, sc, sc, false);
+      ctx.restore();
+    }
+  }
+
+  private drawHammerAnims(): void {
+    const ctx = this.ctx;
+    for (const ha of this.hammerAnims) {
+      let ang = 0;
+      let ox = 24;
+      let oy = -28;
+      let alpha = 1;
+      let sc = 1;
+      if (ha.t < 0.11) {
+        // Cock back anticipation
+        const u = easeOutCubic(ha.t / 0.11);
+        ang = 0.25 + u * 0.55;
+        ox = 36 - u * 6;
+        oy = -34 - u * 10;
+        sc = 0.8 + u * 0.28;
+      } else if (ha.t < 0.18) {
+        // Fast downward SMASH!
+        const u = (ha.t - 0.11) / 0.07;
+        ang = 0.8 - u * 1.45;
+        ox = 30 - u * 18;
+        oy = -44 + u * 42;
+        sc = 1.08;
+      } else {
+        // Rebound & smooth fade out
+        const u = (ha.t - 0.18) / 0.26;
+        ang = -0.65 + easeOutCubic(u) * 0.55;
+        ox = 12 + u * 14;
+        oy = -2 - u * 22;
+        alpha = Math.max(0, 1 - u * 1.15);
+      }
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      this.drawSpriteFit('icon_hammer', ha.x + ox, ha.y + oy, 64 * sc, 64 * sc, ang);
+      ctx.restore();
+    }
+  }
+
+  private drawGreenUnlockCover(
+    r: { x: number; y: number; w: number; h: number },
+    sm: SlotModel,
+    clock: number,
+  ): void {
+    const ctx = this.ctx;
+    // 9-sliced glossy green tile -> 100% crisp uniform borders & corners!
+    this.draw9Slice('tile_green_blank', r.x - 0.5, r.y - 0.5, r.w + 1, r.h + 1, 28, 32, 11);
+
+    const bob = Math.sin(clock * 3.4) * 1.6;
+    this.drawSpriteFit('icon_crown', r.x + r.w * 0.5, r.y + r.h * 0.29 + bob, r.w * 0.62, r.w * 0.5);
+
+    const isFree = sm.state === SlotState.Free;
+    const line1 = isFree ? '免费开' : `－${sm.price}`;
+    const line2 = isFree ? '点此开' : sm.openAtPlayerLevel > 0 ? `第${sm.openAtPlayerLevel}关` : '金币开';
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const sz1 = Math.max(11, Math.round(r.w * 0.245));
+    const sz2 = Math.max(10, Math.round(r.w * (line2.length >= 4 ? 0.185 : 0.21)));
+    ctx.font = `900 ${sz1}px ${FONT}`;
+    drawOutlinedText(ctx, line1, r.x + r.w * 0.5, r.y + r.h * 0.6, '#fffdf0', GREEN_DEEP, 3.2, 1.2);
+    ctx.font = `900 ${sz2}px ${FONT}`;
+    drawOutlinedText(ctx, line2, r.x + r.w * 0.5, r.y + r.h * 0.8, '#ffffff', GREEN_DEEP, 2.8, 1.0);
+    ctx.restore();
+  }
+
+  private drawOrangeRentCover(
+    r: { x: number; y: number; w: number; h: number },
+    ticketCount: number,
+    clock: number,
+  ): void {
+    const ctx = this.ctx;
+    // 9-sliced glossy orange tile -> 100% crisp uniform borders & corners!
+    this.draw9Slice('tile_orange_blank', r.x - 0.5, r.y - 0.5, r.w + 1, r.h + 1, 28, 32, 11);
+
+    const tilt = Math.sin(clock * 2.8) * 0.08;
+    this.drawSpriteFit('icon_hourglass_board', r.x + r.w * 0.5, r.y + r.h * 0.49, r.w * 0.5, r.h * 0.34, tilt);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const sz = Math.max(11, Math.round(r.w * 0.24));
+    ctx.font = `900 ${sz}px ${FONT}`;
+    drawOutlinedText(ctx, '额外', r.x + r.w * 0.5, r.y + r.h * 0.19, '#ffffff', ORANGE_DEEP, 3.2, 1.1);
+    drawOutlinedText(ctx, '60秒', r.x + r.w * 0.5, r.y + r.h * 0.81, '#ffffff', ORANGE_DEEP, 3.2, 1.1);
+    ctx.restore();
+
+    if (ticketCount > 0) {
+      const bSize = Math.max(19, Math.round(r.w * 0.35));
+      const bx = r.x + r.w - 1;
+      const by = r.y + r.h - 1;
+      this.drawSpriteFit('badge_red_blank', bx, by, bSize, bSize);
+      ctx.save();
+      ctx.font = `900 ${Math.round(bSize * 0.55)}px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(String(ticketCount), bx, by + 0.5);
+      ctx.restore();
+    }
+  }
+
+  private drawUprightCoin(
+    type: CoinType,
+    tier: number,
+    stage: number,
+    cx: number,
+    cy: number,
+    size: number,
+    sx: number,
+    sy: number,
+    showNum: boolean,
+  ): void {
+    const key = getCoinSpriteKey(type, tier, stage);
+    const im = this.sprites[key];
+    const dims = CASINO_2D_DIMS[key];
+    const ctx = this.ctx;
+    // Preserve 100% NATIVE upright aspect ratio (dims[1]/dims[0] ≈ 1.055) -> ZERO vertical squash!
+    const w = size * sx;
+    const h = size * (dims[1] / dims[0]) * sy;
+
+    if (im) {
+      ctx.drawImage(im, cx - w * 0.5, cy - h * 0.5, w, h);
+    } else {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, w * 0.46, 0, Math.PI * 2);
+      ctx.fillStyle = '#e89d3c';
+      ctx.fill();
+      ctx.strokeStyle = INK_DARK;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (showNum) {
+      const label = String(tier);
+      const st = getCoinNumStyle(tier);
+      const fSize = Math.round(size * (label.length >= 2 ? 0.38 : 0.48));
+      ctx.save();
+      ctx.translate(cx, cy + h * 0.055);
+      ctx.scale(sx, sy);
+      ctx.font = `900 ${fSize}px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawOutlinedText(ctx, label, 0, 0, st.fill, st.outline, Math.max(2.6, size * 0.068), 1.1);
+      ctx.restore();
+    }
+
+    if (type === CoinType.Frozen && stage > 0) {
+      this.drawSpriteFit('obs_ice', cx, cy, w * 1.08, h * 1.08, 0, 0.86);
+    } else if (type === CoinType.Tied && stage > 0) {
+      ctx.save();
+      ctx.strokeStyle = '#6e3f16';
+      ctx.lineWidth = 5.2;
+      ctx.beginPath();
+      ctx.moveTo(cx - w * 0.42, cy - h * 0.12);
+      ctx.lineTo(cx + w * 0.42, cy + h * 0.18);
+      if (stage >= 2) {
+        ctx.moveTo(cx + w * 0.42, cy - h * 0.12);
+        ctx.lineTo(cx - w * 0.42, cy + h * 0.18);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = '#e0ab58';
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawSlotObstaclesAndTags(
+    sm: SlotModel,
+    r: { x: number; y: number; w: number; h: number },
+    clock: number,
+  ): void {
+    const ctx = this.ctx;
+
+    if (sm.state === SlotState.RentOpened && sm.rentTimeLeft > 0) {
+      const pw = Math.min(r.w * 0.88, 46);
+      const ph = 18;
+      const px = r.x + (r.w - pw) * 0.5;
+      const py = r.y - 8;
+      drawCartoonPillButton(ctx, px, py, pw, ph, 9, '#ffaa38', '#e66c12', ORANGE_DEEP);
+      ctx.font = `900 10.5px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawOutlinedText(
+        ctx,
+        `${Math.ceil(sm.rentTimeLeft)}s`,
+        px + pw * 0.5,
+        py + ph * 0.5 + 0.5,
+        '#ffffff',
+        ORANGE_DEEP,
+        2.5,
+      );
+    }
+
+    if (sm.state === SlotState.Completed) {
+      this.drawSpriteFit(
+        'icon_crown',
+        r.x + r.w * 0.5,
+        r.y + r.h * 0.42 + Math.sin(clock * 3) * 2,
+        r.w * 0.72,
+        r.w * 0.62,
+      );
+      const pw = Math.min(r.w * 0.92, 50);
+      const ph = 20;
+      const px = r.x + (r.w - pw) * 0.5;
+      const py = r.y + r.h * 0.62;
+      drawCartoonPillButton(ctx, px, py, pw, ph, 10, '#5ce05e', '#29a834', GREEN_DEEP);
+      ctx.font = `900 11px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawOutlinedText(ctx, '完成✓', px + pw * 0.5, py + ph * 0.5 + 0.5, '#ffffff', GREEN_DEEP, 2.5);
+    }
+
+    for (const c of sm.covers) {
+      if (c.type === 1) {
+        const covEndIdx = Math.min(COINS_PER_SLOT_CAPACITY - 1, c.startIndex + Math.max(1, c.coinsCount) - 1);
+        const topCoin = this.getCoinPos(sm.index, c.startIndex);
+        const endCoin = this.getCoinPos(sm.index, covEndIdx);
+        const cy0 = Math.min(r.y - 4, topCoin.y - topCoin.size * 0.54);
+        const isAllCovered = sm.coins.length <= covEndIdx + 1;
+        const maxBot = isAllCovered
+          ? Math.min(r.y + r.h - 2, endCoin.y + endCoin.size * 0.44)
+          : Math.min(r.y + r.h * 0.5, endCoin.y + endCoin.size * 0.08);
+        const ch = Math.max(46, maxBot - cy0);
+        if (this.table) {
+          this.enamel.curtain(
+            this.layout as EnamelLayout,
+            sm.index,
+            isAllCovered ? r.h : ch,
+            c.targetTier,
+            c.stage,
+          );
+          continue;
+        }
+
+        ctx.save();
+        rrPath(ctx, r.x + 1, cy0, r.w - 2, ch, 8);
+        const cg = ctx.createLinearGradient(r.x, cy0, r.x, cy0 + ch);
+        cg.addColorStop(0, '#c9344c');
+        cg.addColorStop(1, '#8c1b30');
+        ctx.fillStyle = cg;
+        ctx.fill();
+        ctx.strokeStyle = INK_DARK;
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+        ctx.restore();
+        this.drawSpriteFit('obs_curtain_tassel', r.x + r.w * 0.5, cy0 + ch * 0.34, r.w * 0.48, ch * 0.48);
+        const pw = r.w * 0.9;
+        const ph = 17;
+        const px = r.x + (r.w - pw) * 0.5;
+        const py = cy0 + ch - ph - 4;
+        rrPath(ctx, px, py, pw, ph, 8.5);
+        ctx.fillStyle = CREAM_BG;
+        ctx.fill();
+        ctx.strokeStyle = INK_DARK;
+        ctx.lineWidth = 1.9;
+        ctx.stroke();
+        ctx.fillStyle = INK_DARK;
+        ctx.font = `900 10px ${FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`T${c.targetTier}×${c.stage}`, px + pw * 0.5, py + ph * 0.5 + 0.5);
+      } else if (c.type === 2) {
+        ctx.save();
+        ctx.strokeStyle = '#60748a';
+        ctx.lineWidth = 4.5;
+        for (let b = 1; b <= 3; b++) {
+          const bx = r.x + (r.w * b) / 4;
+          ctx.beginPath();
+          ctx.moveTo(bx, r.y + 4);
+          ctx.lineTo(bx, r.y + r.h - 4);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    if (sm.slotTag) {
+      const pw = Math.min(r.w * 0.78, 40);
+      const ph = 16;
+      const px = r.x + (r.w - pw) * 0.5;
+      const py = r.y + r.h - ph - 3;
+      rrPath(ctx, px, py, pw, ph, 8);
+      ctx.fillStyle = '#3688d6';
+      ctx.fill();
+      ctx.strokeStyle = INK_DARK;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `900 10px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`限${sm.slotTag.coinTier}`, px + pw * 0.5, py + ph * 0.5 + 0.5);
+    }
+
+    if (this.table) {
+      if (sm.coins.length === COINS_PER_SLOT_CAPACITY && !sm.slotTag)
+        this.enamel.full(this.layout as EnamelLayout, sm.index);
+      return;
+    }
+    // Compact 10/10 full-stack micro-badge seated neatly INSIDE the bottom slot rim (ZERO collision with row below!)
+    if (
+      sm.coins.length === COINS_PER_SLOT_CAPACITY &&
+      (sm.state === SlotState.Opened || sm.state === SlotState.RentOpened)
+    ) {
+      const pw = 32;
+      const ph = 12;
+      const px = r.x + (r.w - pw) * 0.5;
+      const py = r.y + r.h - 13;
+      rrPath(ctx, px, py, pw, ph, 6);
+      ctx.fillStyle = CREAM_BG;
+      ctx.fill();
+      ctx.strokeStyle = INK_DARK;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = INK_DARK;
+      ctx.font = `900 8.2px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('10/10', px + pw * 0.5, py + ph * 0.5 + 0.4);
+    }
+  }
+
+  private drawUnlockAnims(): void {
+    const ctx = this.ctx;
+    for (const ua of this.unlockAnims) {
+      if (this.table) {
+        this.table.cover(ua.slotIndex, ua.kind, 0, Math.min(1, ua.t));
+        continue;
+      }
+      const r = this.layout.slotRects[ua.slotIndex];
+      if (!r) continue;
+      const u = Math.min(1, ua.t);
+      const ease = easeOutCubic(u);
+      const alpha = 1 - u * u;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(r.x + r.w * 0.5, r.y + r.h * 0.5 - ease * 46);
+      ctx.rotate(ease * 0.38);
+      ctx.scale(1 + ease * 0.14, 1 - ease * 0.14);
+      this.draw9Slice(ua.lidKey, -r.w * 0.5, -r.h * 0.5, r.w, r.h, 28, 32, 11);
+      if (ua.hadLock) {
+        this.drawSpriteFit('icon_padlock', 0, -ease * 34, r.w * 0.64, r.w * 0.7, -ease * 0.65);
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawMesh(
+    type: CoinType,
+    tier: number,
+    stage: number,
+    slot: number,
+    index: number,
+    front: boolean,
+    sx = 1,
+    sy = 1,
+    offsetX = 0,
+    offsetY = 0,
+    lift = 0,
+    turn = 0,
+    glide = 0,
+  ) {
+    const table = this.table!;
+    const L = this.layout as EnamelLayout;
+    const anchor = seatPoint(slot, index);
+    // Ease legacy effect offsets onto a plane through the actual groove.
+    // Resting coins are placed directly at their physical centres.
+    let point = anchor;
+    if (offsetX || offsetY) {
+      const base = project(L, anchor);
+      point = unproject(L, base.x + offsetX, base.y + offsetY, anchor.z);
+    }
+    const contact = project(L, point);
+    point.z += lift * LIFT_HEIGHT + glide * 0.95;
+    const { x, y, size } = project(L, point);
+    if (front)
+      this.enamel.shadow(
+        table.shade,
+        contact.x + this.shakeX,
+        contact.y + this.shakeY,
+        contact.size,
+        Math.max(lift * 0.56, glide),
+      );
+    table.batch.put(
+      type,
+      tier,
+      stage,
+      point,
+      DIAMETER * sx,
+      DIAMETER * sy,
+      front,
+      turn + glide * 0.68,
+      COIN_TILT - lift * LIFT_ANGLE,
+      0,
+      lift * 0.66,
+    );
+    if (stage > 0 && type === CoinType.Frozen) this.drawSpriteFit('obs_ice', x, y, size, size, 0, 0.74);
+    if (stage > 0 && type === CoinType.Tied && front) {
+      const c = this.ctx;
+      c.save();
+      for (const k of stage > 1 ? [-1, 1] : [1]) {
+        c.beginPath();
+        c.moveTo(x - size * 0.44, y - size * 0.16 * k);
+        c.lineTo(x + size * 0.44, y + size * 0.16 * k);
+        c.strokeStyle = '#643210';
+        c.lineWidth = 6;
+        c.stroke();
+        c.strokeStyle = '#e9b765';
+        c.lineWidth = 3;
+        c.stroke();
+      }
+      c.restore();
+    }
+  }
+
+  private drawFlight3D(fc: FlyingCoinAnim) {
+    const table = this.table!,
+      L = this.layout as EnamelLayout;
+    if (fc.delay > 0 && fc.fromDeal) return;
+    const start = fc.source ? seatPoint(fc.source.slot, fc.source.index) : unproject(L, fc.fromX, fc.fromY, 0.45);
+    const end = seatPoint(fc.targetSlot, fc.targetIdx);
+    const u = fc.delay > 0 ? 0 : Math.min(1, Math.max(0, fc.t));
+    const ease = u * u * (3 - 2 * u);
+    const a = Math.sin(u * Math.PI);
+    const lift = fc.startLift * (1 - ease);
+    const height = 1.16 + Math.min(0.59, Math.hypot(end.x - start.x, end.y - start.y) * 0.15);
+    const path = (t: number) => {
+      const g = t * t * (3 - 2 * t);
+      return {
+        x: start.x + (end.x - start.x) * g,
+        y: start.y + (end.y - start.y) * g,
+        z: start.z + (end.z - start.z) * g + Math.sin(t * Math.PI) * height + fc.startLift * (1 - g) * LIFT_HEIGHT,
+      };
+    };
+    const point = path(u);
+    const contact = project(L, { ...point, z: start.z + (end.z - start.z) * ease });
+    const dir = end.x >= start.x ? 1 : -1;
+    const turn = dir * (fc.fromDeal ? 2 * Math.PI * ease : 1.39 * a);
+    const w = DIAMETER * (fc.startScale + (1 - fc.startScale) * ease);
+    this.enamel.shadow(table.shade, contact.x, contact.y, contact.size, Math.max(a, lift * 0.56));
+    if (!fc.fromDeal && u > 0 && u < 0.92) {
+      this.enamel.trail(table.shade, u, (t) => project(L, path(t)));
+    }
+    table.batch.put(
+      fc.type,
+      fc.tier,
+      fc.stage,
+      point,
+      w,
+      w,
+      true,
+      turn,
+      COIN_TILT - a * 0.46 - lift * LIFT_ANGLE,
+      dir * a * 0.24,
+      (1 - a) * lift * 0.66 + a * 0.33,
+    );
+  }
+
+  private drawFlyingCoins(_st: Render2DState): void {
+    const ctx = this.ctx;
+    for (const fc of this.flyingCoins) {
+      if (this.table) {
+        this.drawFlight3D(fc);
+        continue;
+      }
+      if (fc.delay > 0) continue;
+      const u = Math.max(0, Math.min(1, fc.t));
+      const ease = easeInOutCubic(u);
+      const x = fc.fromX + (fc.toX - fc.fromX) * ease;
+      const arc = Math.sin(u * Math.PI) * fc.arcH;
+      const y = fc.fromY + (fc.toY - fc.fromY) * ease - arc;
+      const r = this.layout.slotRects[fc.targetSlot];
+      const baseSize = r ? r.w * 0.945 : 52;
+      const sc = fc.startScale + (1 - fc.startScale) * easeOutCubic(u) + Math.sin(u * Math.PI) * 0.16;
+      // Subtle dynamic banking tilt along travel direction
+      const bank = Math.max(-0.22, Math.min(0.22, (fc.toX - fc.fromX) * 0.0009)) * Math.sin(u * Math.PI);
+      const showNum = !(fc.type === CoinType.Hidden && fc.stage > 0) && fc.type !== CoinType.Rainbow;
+
+      // Ground projection shadow under flying coin for genuine 2.5D altitude readability!
+      ctx.save();
+      const shadowScale = Math.max(0.45, 1 - arc / 130);
+      ctx.beginPath();
+      ctx.ellipse(
+        x,
+        y + arc * 0.72 + baseSize * 0.36,
+        baseSize * 0.38 * shadowScale,
+        baseSize * 0.12 * shadowScale,
+        0,
+        0,
+        Math.PI * 2,
+      );
+      ctx.fillStyle = `rgba(116, 74, 44, ${(0.18 * shadowScale).toFixed(3)})`;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(bank);
+      this.drawUprightCoin(fc.type, fc.tier, fc.stage, 0, 0, baseSize, sc, sc, showNum);
+      ctx.restore();
+    }
+  }
+
+  /**
+   * TRUE 3-LAYER NESTED PHYSICAL 2.5D "发币" PLUNGER BUTTON:
+   *   Layer 1: `deal_base`       (back golden bezel + inner cream slope + recessed dark-green socket well)
+   *   Layer 2: `deal_cap`        (sized strictly inside socket width, clipped cleanly at front inner rim!)
+   *   Layer 3: `deal_base_front` (extracted front cream lip + golden front rim wrapping OVER the plunger's base!)
+   * Pressing down physically plunges the emerald cap BEHIND the front golden bezel collar!
+   */
+  private drawSplitDealButton(clock: number, alpha = 1): void {
+    const L = this.layout;
+    const ctx = this.ctx;
+    const bx = L.dealCx - L.dealW * 0.5;
+    const by = L.dealCy - L.dealH * 0.5;
+
+    ctx.save();
+    if (alpha < 1) ctx.globalAlpha *= alpha;
+
+    // Layer 1: Full stationary golden housing & recessed socket well
+    this.drawSprite('deal_base', bx, by, L.dealW, L.dealH);
+
+    // Layer 2: Snug plump emerald plunger cap hugging the inner golden collar walls tightly (ZERO bathtub side gaps!)
+    const sockW = L.dealW * (DEAL_SOCKET_NORM.x1 - DEAL_SOCKET_NORM.x0);
+    const capW = Math.min(L.dealW * 0.9, sockW * 1.08);
+    const capH = capW * (CASINO_2D_DIMS.deal_cap[1] / CASINO_2D_DIMS.deal_cap[0]);
+    const sockBotY = by + L.dealH * DEAL_SOCKET_NORM.y1;
+
+    const idleBreath = this.dealHeld ? 0 : Math.sin(clock * 2.8) * 1.2;
+    const pressTravelPx = L.dealH * 0.22;
+    const pressShift = this.dealPressPos * pressTravelPx;
+
+    // Stand tall & proud above the snug golden rim when up; sink cleanly behind golden front collar when pressed!
+    const capTopUp = sockBotY - capH - L.dealH * 0.025;
+    const capCenterX = bx + L.dealW * ((DEAL_SOCKET_NORM.x0 + DEAL_SOCKET_NORM.x1) * 0.5);
+    const capCenterY = capTopUp + capH * 0.5 + pressShift + idleBreath;
+
+    // Pure uniform motion (ZERO non-uniform horizontal/vertical squish on "发币" lettering!)
+    const capScale = 1 - Math.max(0, this.dealPressPos) * 0.014;
+
+    // Clip bottom strictly behind front lip so plunged cap NEVER pokes below the golden front rim!
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bx, by - capH, L.dealW, sockBotY + L.dealH * 0.04 - (by - capH));
+    ctx.clip();
+
+    ctx.save();
+    ctx.translate(capCenterX, capCenterY);
+    ctx.scale(capScale, capScale);
+    this.drawSprite('deal_cap', -capW * 0.5, -capH * 0.5, capW, capH);
+
+    if (this.dealBurstFlash > 0.02) {
+      ctx.globalAlpha *= this.dealBurstFlash * 0.34;
+      rrPath(ctx, -capW * 0.46, -capH * 0.44, capW * 0.92, capH * 0.7, 14);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.restore();
+
+    // Layer 3: Extracted front cream bezel & golden front collar wrapping CLEANLY IN FRONT OF the plunger!
+    this.drawSprite('deal_base_front', bx, by, L.dealW, L.dealH);
+
+    ctx.restore();
+  }
+
+  private drawTopHud(st: Render2DState, interactive: boolean): void {
+    const ctx = this.ctx;
+    const L = this.layout;
+    const { snap } = st;
+    const isCal = snap.mode === GameMode.CalendarSingle;
+    const padX = Math.max(16, this.safe.left + 16);
+    const btnD = 40;
+
+    // Top-left utility: [Settings Gear] + CLEAN 13px breathing gap + [Star Coin + Gold Pill] (ZERO collision!)
+    this.drawSpriteFit('btn_gear', padX + btnD * 0.5, L.topY + btnD * 0.5, btnD, btnD);
+    if (interactive) this.addHit('open_drawer', padX, L.topY, btnD, btnD);
+
+    const starD = 36;
+    const starCx = padX + btnD + 13 + starD * 0.5;
+    const pillX = starCx - 4;
+    const pillW = 82;
+    const pillH = 29;
+    const pillY = L.topY + (btnD - pillH) * 0.5;
+    this.drawCleanCapsule(pillX, pillY, pillW, pillH);
+    const starSc = 1 + Math.sin(this.goldPop * Math.PI) * 0.22;
+    this.drawSpriteFit('icon_star_coin', starCx, L.topY + btnD * 0.5, starD * starSc, starD * starSc);
+    ctx.save();
+    ctx.fillStyle = INK_DARK;
+    ctx.font = `900 15.5px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(Math.round(this.displayGold)), pillX + pillW * 0.58, pillY + pillH * 0.5 + 0.8);
+    ctx.restore();
+
+    // Top-right utility: [Hint Lightbulb] + CLEAN 12px gap + [Sound Toggle]
+    const soundX = L.W - padX - btnD;
+    this.drawSpriteFit(
+      st.muted ? 'btn_sound_off' : 'btn_sound_on',
+      soundX + btnD * 0.5,
+      L.topY + btnD * 0.5,
+      btnD,
+      btnD,
+    );
+    if (interactive) this.addHit('btn_mute', soundX, L.topY, btnD, btnD);
+
+    const hintX = soundX - btnD - 12;
+    this.drawSpriteFit('btn_hint', hintX + btnD * 0.5, L.topY + btnD * 0.5, btnD, btnD);
+    if (interactive) this.addHit('btn_hint', hintX, L.topY, btnD, btnD);
+
+    // === Scheme-C Symmetrical Centered Header Group with Dual Horizontal 9-Slice Adaptation ===
+    // Anchored harmoniously right above the 3×5 tray (ZERO desert gap above tray, ZERO crowding against top bar!)
+    const levelTxt = isCal ? `日历#${snap.calendarIndex}` : `第${snap.playerLevel}关`;
+    const cx = L.W * 0.5;
+    const ribH = 40;
+    const plaqueH = 30;
+    const minRibY = L.topY + btnD + 16;
+    const idealRibY = L.trayY - plaqueH - ribH - 8;
+    const ribY = Math.max(minRibY, idealRibY);
+
+    // 1. Measure dynamic Goal Plaque content (all active goals in campaign, or timer/moves in calendar)
+    const goals = isCal ? [] : (this.qaGoalsOverride ?? snap.goals);
+    const coinD = 20;
+    const goalFontSz = 13.5;
+    const itemGap = 11;
+    let contentW = 0;
+    const measuredGoals: Array<{ tier: number; txt: string; done: boolean; itemW: number }> = [];
+    let calLabel = '';
+    let calUrgent = false;
+
+    ctx.save();
+    if (isCal) {
+      const isMoves = snap.calendarFailType === SingleLevelFailType.Moves;
+      if (isMoves) {
+        calLabel = `👣 ${snap.movesLeft}步`;
+        calUrgent = snap.movesLeft <= 8;
+      } else {
+        const timeSec = Math.max(0, Math.ceil(snap.timeLeft));
+        const mm = Math.floor(timeSec / 60);
+        const ss = timeSec % 60;
+        calLabel = `⏱ ${mm}:${String(ss).padStart(2, '0')}`;
+        calUrgent = timeSec <= 25;
+      }
+      ctx.font = `900 13.5px ${FONT}`;
+      contentW = ctx.measureText(calLabel).width;
+    } else if (goals.length > 0) {
+      ctx.font = `900 ${goalFontSz}px ${FONT}`;
+      for (let i = 0; i < goals.length; i++) {
+        const g = goals[i];
+        const rem = Math.max(0, g.remaining);
+        const txt = rem === 0 ? '✓' : `×${rem}`;
+        const tw = ctx.measureText(txt).width;
+        const itemW = coinD + 3 + tw;
+        measuredGoals.push({ tier: g.coinTier, txt, done: rem === 0, itemW });
+        contentW += itemW + (i > 0 ? itemGap : 0);
+      }
+    }
+    ctx.font = `900 19px ${FONT}`;
+    const lvlTextW = ctx.measureText(levelTxt).width;
+    ctx.restore();
+
+    const showPlaque = isCal || measuredGoals.length > 0;
+    const maxPlaqueW = L.W - 76;
+    const minPlaqueW = 98;
+    const padPlaqueX = 15;
+    const rawPlaqueW = contentW + padPlaqueX * 2;
+    const plaqueW = showPlaque ? Math.max(minPlaqueW, Math.min(maxPlaqueW, rawPlaqueW)) : 0;
+    const fitScale =
+      showPlaque && rawPlaqueW > maxPlaqueW ? (maxPlaqueW - padPlaqueX * 2) / Math.max(1, contentW) : 1;
+
+    // Coupled Golden Ribbon Center Body width expands smoothly in unison with Goal Plaque!
+    const tailH = ribH * 1.16;
+    const tailDims = CASINO_2D_DIMS.hud_ribbon_left_tail;
+    const tailW = tailH * (tailDims[0] / tailDims[1]);
+    const maxRibBodyW = Math.max(120, L.W - tailW * 1.65 - 20);
+    const minRibBodyW = Math.max(124, lvlTextW + 44);
+    const ribBodyW = Math.min(maxRibBodyW, Math.max(minRibBodyW, showPlaque ? plaqueW + 22 : minRibBodyW));
+
+    const plaqueY = ribY + ribH - 7;
+    this.goalPlaqueCx = cx;
+    this.goalPlaqueCy = plaqueY + plaqueH * 0.5 + 1;
+
+    // 2. Draw Hanging Cream Goal Plaque FIRST (tucked cleanly under golden ribbon bottom lip!)
+    if (showPlaque) {
+      const popSc = 1 + Math.sin(this.goalPop * Math.PI) * 0.11;
+      ctx.save();
+      ctx.translate(cx, plaqueY + plaqueH * 0.5);
+      ctx.scale(popSc, popSc);
+      this.draw9Slice('goal_plaque', -plaqueW * 0.5, -plaqueH * 0.5, plaqueW, plaqueH, 28, 22, 10);
+
+      if (isCal) {
+        ctx.fillStyle = calUrgent ? '#d92b3a' : INK_DARK;
+        ctx.font = `900 13.5px ${FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(calLabel, 0, 2);
+      } else {
+        ctx.scale(fitScale, fitScale);
+        let curX = -contentW * 0.5;
+        ctx.font = `900 ${goalFontSz}px ${FONT}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        for (let i = 0; i < measuredGoals.length; i++) {
+          const mg = measuredGoals[i];
+          const coinCx = curX + coinD * 0.5;
+          this.drawUprightCoin(CoinType.Default, mg.tier, 0, coinCx, 1.5, coinD, 1, 1, true);
+          ctx.fillStyle = mg.done ? GREEN_DEEP : INK_DARK;
+          ctx.fillText(mg.txt, curX + coinD + 3, 2.2);
+          curX += mg.itemW + itemGap;
+        }
+      }
+      ctx.restore();
+    }
+
+    // 3. Draw 1:1 Native-Aspect Left & Right Notched Swallowtail Ribbon Ends (anchored cleanly to stretched body!)
+    const tailOverlap = tailW * 0.34;
+    const tailY = ribY + (ribH - tailH) * 0.5 + 4;
+    this.drawSprite('hud_ribbon_left_tail', cx - ribBodyW * 0.5 - tailW + tailOverlap, tailY, tailW, tailH);
+    this.drawSprite('hud_ribbon_right_tail', cx + ribBodyW * 0.5 - tailOverlap, tailY, tailW, tailH);
+
+    // 4. Draw Horizontally 9-Sliced Golden Ribbon Center Body (ZERO corner distortion at ANY width!)
+    this.draw9Slice('hud_ribbon_body', cx - ribBodyW * 0.5, ribY, ribBodyW, ribH, 26, 18, 10);
+
+    // 5. Draw 1:1 Flat-Cel Golden Vector Crown + Crisp Outlined Stage Title!
+    this.drawSpriteFit('icon_crown', cx, ribY - 4, 42, 33);
+    ctx.save();
+    ctx.font = `900 19px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawOutlinedText(ctx, levelTxt, cx, ribY + ribH * 0.5, '#ffffff', '#8c4514', 4.2, 1.2);
+    ctx.restore();
+
+    if (snap.activeBooster !== BoosterType.None) {
+      const tipMap: Partial<Record<BoosterType, string>> = {
+        [BoosterType.Hammer]: '点任意币槽敲碎该槽硬币',
+        [BoosterType.FreeMove]: '自由移：点任意币再点目标槽',
+        [BoosterType.Reverse]: '反转：点任意槽倒转硬币顺序',
+        [BoosterType.RentSlot]: '租槽：点锁定槽开启60秒临时槽',
+      };
+      const tip = tipMap[snap.activeBooster] ?? '请选择目标槽位';
+      const bw = Math.min(L.W - 36, 250);
+      const bx = (L.W - bw) * 0.5;
+      const by = L.trayY - 26;
+      drawCartoonPillButton(ctx, bx, by, bw, 28, 14, '#5ce05e', '#29a834', GREEN_DEEP);
+      ctx.font = `900 12px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawOutlinedText(ctx, tip, L.W * 0.5, by + 14.5, '#ffffff', GREEN_DEEP, 3);
+    }
+  }
+
+  private drawBottomDock(st: Render2DState, interactive: boolean): void {
+    const ctx = this.ctx;
+    const L = this.layout;
+    const { snap } = st;
+    const isCal = snap.mode === GameMode.CalendarSingle;
+
+    if (isCal) {
+      const bw = Math.min(138, (L.W - 88) * 0.48);
+      const bh = 38;
+      const by = L.dealCy - bh * 0.5;
+      const lx = L.W * 0.5 - bw - 7;
+      const rx = L.W * 0.5 + 7;
+
+      if (this.table) {
+        this.enamel.choice(lx, by, bw, bh, '返回主线', false);
+        this.enamel.choice(rx, by, bw, bh, `日历  ${snap.calendarIndex}/${CALENDAR_LEVELS.length}`, true);
+        if (interactive) {
+          this.addHit('switch_main', lx, by, bw, bh);
+          this.addHit('open_drawer_cal', rx, by, bw, bh);
+        }
+      } else {
+        drawCartoonPillButton(ctx, lx, by, bw, bh, 17, '#fffaf0', '#efe0be', '#9e7438');
+        ctx.fillStyle = INK_DARK;
+        ctx.font = `900 13px ${FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('返回主线牌局', lx + bw * 0.5, by + bh * 0.5 + 0.5);
+        if (interactive) this.addHit('switch_main', lx, by, bw, bh);
+
+        drawCartoonPillButton(ctx, rx, by, bw, bh, 17, '#5eb4ff', '#2a7dd4', '#164d8c');
+        ctx.font = `900 13px ${FONT}`;
+        drawOutlinedText(
+          ctx,
+          `日历 (${snap.calendarIndex}/${CALENDAR_LEVELS.length})`,
+          rx + bw * 0.5,
+          by + bh * 0.5 + 0.5,
+          '#ffffff',
+          '#164d8c',
+          3,
+        );
+        if (interactive) this.addHit('open_drawer_cal', rx, by, bw, bh);
+      }
+    }
+
+    const items: Array<{ type: BoosterType; card: Casino2DSpriteKey; icon: Casino2DSpriteKey; label: string }> =
+      isCal
+        ? [
+            { type: BoosterType.Undo, card: 'card_gold', icon: 'icon_undo', label: '撤销' },
+            { type: BoosterType.Reverse, card: 'card_teal', icon: 'icon_reverse', label: '反转' },
+            { type: BoosterType.FreeMove, card: 'card_purple', icon: 'icon_freemove', label: '自由移' },
+            { type: BoosterType.Hammer, card: 'card_red', icon: 'icon_hammer', label: '锤碎' },
+            { type: BoosterType.Shuffle, card: 'card_blue', icon: 'icon_shuffle', label: '洗牌' },
+          ]
+        : [
+            { type: BoosterType.Hammer, card: 'card_red', icon: 'icon_hammer', label: '锤碎' },
+            { type: BoosterType.Shuffle, card: 'card_blue', icon: 'icon_shuffle', label: '洗牌' },
+            { type: BoosterType.FreeMove, card: 'card_gold', icon: 'icon_freemove', label: '自由移' },
+            { type: BoosterType.RentSlot, card: 'card_purple', icon: 'icon_rent', label: '租槽' },
+            { type: BoosterType.Reverse, card: 'card_teal', icon: 'icon_reverse', label: '反转' },
+          ];
+
+    const cardS = L.dockCardSize;
+    const gap = Math.min(13, Math.max(9, (L.W - 36 - items.length * cardS) / (items.length - 1)));
+    const totalW = items.length * cardS + (items.length - 1) * gap;
+    const startX = (L.W - totalW) * 0.5;
+
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const count = snap.boosterCounts[it.type] ?? 0;
+      const lift = this.boosterCardLift[i] ?? 0;
+      const cx = startX + i * (cardS + gap);
+      const cy = L.dockY - lift * 8.5;
+
+      if (lift > 0.02) {
+        ctx.save();
+        ctx.globalAlpha *= lift;
+        rrPath(ctx, cx - 5, cy - 5, cardS + 10, cardS + 10, 16);
+        ctx.fillStyle = 'rgba(255, 224, 72, 0.72)';
+        ctx.fill();
+        ctx.restore();
+      }
+
+      if (this.table) {
+        this.enamel.tool(cx, cy, cardS, it.icon, count);
+        if (interactive) this.addHit('booster', cx, cy, cardS, cardS, it.type);
+        continue;
+      }
+      // Scheme-C pure iconic colored booster cards (clean rounded-square frame + centered flat-cel icon + red count badge, ZERO noisy bottom micro-text!)
+      this.drawSpriteFit(it.card, cx + cardS * 0.5, cy + cardS * 0.5, cardS, cardS, 0, count > 0 ? 1 : 0.62);
+      const iconBob = lift > 0.1 ? Math.sin(st.clock * 10) * 2.5 * lift : 0;
+      this.drawSpriteFit(
+        it.icon,
+        cx + cardS * 0.5,
+        cy + cardS * 0.5 + iconBob,
+        cardS * 0.66,
+        cardS * 0.66,
+        0,
+        count > 0 ? 1 : 0.55,
+      );
+
+      const bSize = Math.max(22, Math.round(cardS * 0.35));
+      const bx = cx + cardS - 3;
+      const by = cy + 3;
+      this.drawSpriteFit('badge_red_blank', bx, by, bSize, bSize);
+      ctx.save();
+      ctx.font = `900 ${Math.round(bSize * 0.54)}px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(String(count), bx, by + 0.5);
+      ctx.restore();
+
+      if (interactive) this.addHit('booster', cx, cy, cardS, cardS, it.type);
+    }
+  }
+
+  private drawHintArrow(srcIdx: number, dstIdx: number, clock: number): void {
+    const r1 = this.layout.slotRects[srcIdx];
+    const r2 = this.layout.slotRects[dstIdx];
+    if (!r1 || !r2) return;
+    const x1 = r1.x + r1.w * 0.5;
+    const y1 = r1.y + r1.h * 0.42;
+    const x2 = r2.x + r2.w * 0.5;
+    const y2 = r2.y + r2.h * 0.42;
+    const bounce = Math.sin(clock * 6.5) * 5;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = INK_DARK;
+    ctx.lineWidth = 8;
+    ctx.lineCap = 'round';
+    ctx.setLineDash([9, 8]);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1 + bounce);
+    ctx.quadraticCurveTo((x1 + x2) * 0.5, Math.min(y1, y2) - 44 + bounce, x2, y2 + bounce);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffe24d';
+    ctx.lineWidth = 4.5;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = '#fff5b0';
+    ctx.beginPath();
+    ctx.arc(x2, y2 + bounce, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = INK_DARK;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawParticles(): void {
+    const ctx = this.ctx;
+    for (const p of this.particles) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.alpha);
+      if (this.table && (p.kind === 'star' || p.kind === 'dot')) {
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.shadowBlur = 8;
+        ctx.shadowColor = '#ffb727';
+        ctx.fillStyle = p.kind === 'star' ? '#fff8cd' : p.color;
+        const size = p.size * 0.86;
+        ctx.beginPath();
+        for (let j = 0; j < 8; j++) {
+          const a = (j * Math.PI) / 4,
+            r = j % 2 === 0 ? size : size * 0.31;
+          ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.fill();
+        ctx.restore();
+        continue;
+      }
+      if (p.kind === 'ring') {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (p.kind === 'sprite' && p.spriteKey) {
+        this.drawSpriteFit(p.spriteKey, p.x, p.y, p.size, p.size, p.rot);
+      } else if (p.kind === 'star') {
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        ctx.strokeStyle = INK_DARK;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (let k = 0; k < 8; k++) {
+          const rad = k % 2 === 0 ? p.size * 1.3 : p.size * 0.52;
+          const a = (k * Math.PI) / 4;
+          if (k === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+          else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.strokeStyle = INK_DARK;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawTitleOverlay(st: Render2DState, blend: number): void {
+    const ctx = this.ctx;
+    const L = this.layout;
+    const { snap } = st;
+    const padX = Math.max(16, this.safe.left + 16);
+    const btnD = 40;
+    const slideOff = (1 - blend) * 28;
+    const interactive = st.showTitle && blend > 0.6;
+
+    ctx.save();
+    ctx.globalAlpha = blend;
+
+    ctx.fillStyle = 'rgba(214, 248, 221, 0.32)';
+    ctx.fillRect(0, 0, L.W, L.H);
+
+    // Top bar slides up smoothly on dismiss
+    ctx.save();
+    ctx.translate(0, -slideOff);
+
+    const starD = 36;
+    const starCx = padX + starD * 0.5;
+    const pillX = starCx - 4;
+    const pillW = 84;
+    const pillH = 29;
+    const pillY = L.topY + (btnD - pillH) * 0.5;
+    this.drawCleanCapsule(pillX, pillY, pillW, pillH);
+    this.drawSpriteFit('icon_star_coin', starCx, L.topY + btnD * 0.5, starD, starD);
+    ctx.fillStyle = INK_DARK;
+    ctx.font = `900 15.5px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(Math.round(this.displayGold)), pillX + pillW * 0.58, pillY + pillH * 0.5 + 0.8);
+
+    const soundX = L.W - padX - btnD;
+    this.drawSpriteFit(
+      st.muted ? 'btn_sound_off' : 'btn_sound_on',
+      soundX + btnD * 0.5,
+      L.topY + btnD * 0.5,
+      btnD,
+      btnD,
+    );
+    if (interactive) this.addHit('btn_mute', soundX, L.topY, btnD, btnD);
+
+    const cardW = Math.min(L.W - 48, 316);
+    const cardH = 92;
+    const cardX = (L.W - cardW) * 0.5;
+    const cardY = L.topY + 46;
+    drawCartoonPillButton(ctx, cardX, cardY, cardW, cardH, 22, '#fffbf0', '#f5e4bc', '#b07b32');
+    this.drawSpriteFit('icon_crown', L.W * 0.5, cardY - 5, 50, 38);
+
+    ctx.font = `900 27px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawOutlinedText(ctx, '萌趣筹码牌桌', L.W * 0.5, cardY + 38, '#472716', '#fff9e6', 4);
+    ctx.fillStyle = '#7c532c';
+    ctx.font = `800 12px ${FONT}`;
+    ctx.fillText('纯2D手绘立币分拣 · 实体压感发币桌游', L.W * 0.5, cardY + 69);
+    ctx.restore();
+
+    // Bottom CTA stack slides down smoothly on dismiss
+    ctx.save();
+    ctx.translate(0, slideOff);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const btnW = Math.min(L.W - 56, 304);
+    const bx = (L.W - btnW) * 0.5;
+    const botBase = L.H - Math.max(20, this.safe.bottom + 14);
+
+    const subW = (btnW - 12) * 0.5;
+    const subH = 42;
+    const subY = botBase - subH;
+    drawCartoonPillButton(ctx, bx, subY, subW, subH, 18, '#5eb8ff', '#2780db', '#144e8c');
+    ctx.font = `900 14px ${FONT}`;
+    drawOutlinedText(
+      ctx,
+      `日历 ${st.completedCalendars.size}/${CALENDAR_LEVELS.length}`,
+      bx + subW * 0.5,
+      subY + subH * 0.5,
+      '#ffffff',
+      '#144e8c',
+      3.4,
+    );
+    if (interactive) this.addHit('title_start_calendar', bx, subY, subW, subH);
+
+    drawCartoonPillButton(ctx, bx + subW + 12, subY, subW, subH, 18, '#ffae3d', '#e67212', ORANGE_DEEP);
+    drawOutlinedText(
+      ctx,
+      '高阶机关体验',
+      bx + subW + 12 + subW * 0.5,
+      subY + subH * 0.5,
+      '#ffffff',
+      ORANGE_DEEP,
+      3.4,
+    );
+    if (interactive) this.addHit('title_demo_lategame', bx + subW + 12, subY, subW, subH);
+
+    const mainH = 54;
+    const mainY = subY - mainH - 10;
+    drawCartoonPillButton(ctx, bx, mainY, btnW, mainH, 24, '#5ae35d', '#24a832', GREEN_DEEP);
+    ctx.font = `900 22px ${FONT}`;
+    drawOutlinedText(ctx, '开始牌局', L.W * 0.5, mainY + 22, '#ffffff', GREEN_DEEP, 4.4, 1.5);
+    ctx.fillStyle = '#eaffea';
+    ctx.font = `800 11.5px ${FONT}`;
+    const campList = Object.values(CAMPAIGNS);
+    const camp = CAMPAIGNS[snap.campaignId] ?? campList[0];
+    ctx.fillText(`第${snap.playerLevel}关 · 第${snap.boardIndex + 1}盘 · ${camp.label}`, L.W * 0.5, mainY + 43);
+    if (interactive) this.addHit('title_start_main', bx, mainY, btnW, mainH);
+
+    const switchW = 152;
+    const switchH = 30;
+    const switchX = (L.W - switchW) * 0.5;
+    const switchY = mainY - switchH - 10;
+    drawCartoonPillButton(ctx, switchX, switchY, switchW, switchH, 15, '#fffaf0', '#efe0be', '#9e7438');
+    ctx.fillStyle = INK_DARK;
+    ctx.font = `900 12px ${FONT}`;
+    ctx.fillText('切换官方进度表', L.W * 0.5, switchY + switchH * 0.5 + 0.5);
+    if (interactive) this.addHit('open_drawer_camp', switchX, switchY, switchW, switchH);
+
+    const coinY = (L.trayY + L.trayH + switchY) * 0.5;
+    for (let i = 0; i < 5; i++) {
+      const cx = L.W * 0.5 + (i - 2) * 44;
+      this.drawUprightCoin(
+        CoinType.Default,
+        i + 1,
+        0,
+        cx,
+        coinY + Math.sin(st.clock * 3 + i * 0.8) * 3,
+        36,
+        1,
+        1,
+        true,
+      );
+    }
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  private drawDrawerModal(st: Render2DState, blend: number): void {
+    const ctx = this.ctx;
+    const L = this.layout;
+    const { snap } = st;
+    const interactive = st.drawerOpen && blend > 0.6;
+    const tab = st.drawerOpen ? st.drawerTab : this.lastDrawerTab;
+
+    ctx.save();
+    ctx.fillStyle = `rgba(14, 34, 24, ${(0.62 * blend).toFixed(3)})`;
+    ctx.fillRect(0, 0, L.W, L.H);
+    if (interactive) this.addHit('close_drawer', 0, 0, L.W, L.H);
+
+    const mw = Math.min(L.W - 32, 368);
+    const mh = Math.min(L.H - 44, 560);
+    const mx = (L.W - mw) * 0.5;
+    const my = (L.H - mh) * 0.5;
+
+    const sc = 0.9 + 0.1 * easeOutBack(blend, 1.35);
+    ctx.globalAlpha = Math.min(1, blend * 1.15);
+    ctx.translate(L.W * 0.5, L.H * 0.5);
+    ctx.scale(sc, sc);
+    ctx.translate(-L.W * 0.5, -L.H * 0.5);
+
+    if (interactive) this.addHit('drawer_noop', mx, my, mw, mh);
+
+    this.enamel.key(mx, my, mw, mh, 22);
+
+    const closeS = 34;
+    const closeX = mx + mw - closeS - 12;
+    const closeY = my + 12;
+    this.enamel.key(closeX, closeY, closeS, closeS, closeS * 0.5, true);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `900 18px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('×', closeX + closeS * 0.5, closeY + closeS * 0.5 + 0.5);
+    if (interactive) this.addHit('close_drawer', closeX, closeY, closeS, closeS);
+
+    this.drawSpriteFit('btn_home', mx + 30, my + 29, 36, 36);
+    if (interactive) this.addHit('go_lobby', mx + 12, my + 11, 36, 36);
+
+    ctx.fillStyle = INK_DARK;
+    ctx.font = `900 18px ${FONT}`;
+    ctx.fillText('关卡与日历', L.W * 0.5, my + 30);
+
+    const campList = Object.values(CAMPAIGNS);
+    const tabW = (mw - 42) * 0.5;
+    const tabH = 34;
+    const tabY = my + 54;
+    const isCamp = tab === 'campaign';
+    this.enamel.choice(mx + 16, tabY, tabW, tabH, `主线进度 (${campList.length}套)`, isCamp);
+    this.enamel.choice(mx + 26 + tabW, tabY, tabW, tabH, `日历挑战 (${CALENDAR_LEVELS.length}关)`, !isCamp);
+    if (interactive) this.addHit('drawer_tab', mx + 16, tabY, tabW, tabH, 'campaign');
+    if (interactive) this.addHit('drawer_tab', mx + 26 + tabW, tabY, tabW, tabH, 'calendar');
+
+    const bodyY = tabY + tabH + 14;
+    if (isCamp) {
+      const rowH = Math.min(50, (mh - 165) / campList.length - 8);
+      for (let i = 0; i < campList.length; i++) {
+        const c = campList[i];
+        const ry = bodyY + i * (rowH + 8);
+        const active = c.id === snap.campaignId && snap.mode === GameMode.MainCampaign;
+        rrPath(ctx, mx + 16, ry, mw - 32, rowH, 14);
+        ctx.fillStyle = active ? '#e2f1e6' : '#fffdf7';
+        ctx.fill();
+        ctx.strokeStyle = active ? '#32776b' : '#d6be92';
+        ctx.lineWidth = active ? 2.6 : 1.8;
+        ctx.stroke();
+
+        ctx.fillStyle = INK_DARK;
+        ctx.font = `900 14px ${FONT}`;
+        ctx.textAlign = 'left';
+        ctx.fillText(c.label, mx + 28, ry + rowH * 0.37, mw - 57);
+        ctx.fillStyle = '#7c5c3c';
+        ctx.font = `700 11px ${FONT}`;
+        ctx.fillText(`${c.stages.length} 阶段${active ? '  ·  当前进度' : ''}`, mx + 28, ry + rowH * 0.74, mw - 57);
+        if (interactive) this.addHit('pick_campaign', mx + 16, ry, mw - 32, rowH, c.id);
+      }
+
+      const qy = my + mh - 62;
+      const jumps = [
+        { label: '开局 Lv.1', stg: 0 },
+        { label: '中期 绳/冰', stg: 43 },
+        { label: '中后 帘幕', stg: 95 },
+        { label: '高阶 全机关', stg: 151 },
+      ];
+      const jw = (mw - 32 - 21) / 4;
+      for (let i = 0; i < jumps.length; i++) {
+        const jx = mx + 16 + i * (jw + 7);
+        this.enamel.choice(jx, qy, jw, 36, jumps[i].label, true);
+        if (interactive) this.addHit('jump_stage', jx, qy, jw, 36, jumps[i].stg);
+      }
+    } else {
+      const perPage = 20;
+      const start = st.calendarPage * perPage;
+      const slice = CALENDAR_LEVELS.slice(start, start + perPage);
+      const cCols = 4;
+      const cw = (mw - 32 - (cCols - 1) * 10) / cCols;
+      const ch = Math.min(54, (mh - 158) / 5 - 10);
+      for (let i = 0; i < slice.length; i++) {
+        const idx = start + i + 1;
+        const r = Math.floor(i / cCols);
+        const c = i % cCols;
+        const cx = mx + 16 + c * (cw + 10);
+        const cy = bodyY + r * (ch + 10);
+        const done = st.completedCalendars.has(idx);
+        this.enamel.choice(cx, cy, cw, ch, `${idx}${done ? ' ✓' : ''}`, done);
+        if (interactive) this.addHit('pick_calendar', cx, cy, cw, ch, idx);
+      }
+
+      const py = my + mh - 52;
+      const pages = Math.ceil(CALENDAR_LEVELS.length / perPage);
+      for (let p = 0; p < pages; p++) {
+        const px = L.W * 0.5 + (p - (pages - 1) * 0.5) * 86 - 38;
+        const act = p === st.calendarPage;
+        this.enamel.choice(px, py, 76, 32, `第${p + 1}页`, act);
+        if (interactive) this.addHit('cal_page', px, py, 76, 32, p);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawCalendarEndModal(st: Render2DState, blend: number): void {
+    const ctx = this.ctx;
+    const L = this.layout;
+    const won = st.snap.calendarStatus === 'won';
+    ctx.save();
+    ctx.fillStyle = `rgba(14, 34, 24, ${(0.58 * blend).toFixed(3)})`;
+    ctx.fillRect(0, 0, L.W, L.H);
+
+    const sc = 0.88 + 0.12 * easeOutBack(blend, 1.5);
+    ctx.globalAlpha = blend;
+    ctx.translate(L.W * 0.5, L.H * 0.5);
+    ctx.scale(sc, sc);
+    ctx.translate(-L.W * 0.5, -L.H * 0.5);
+
+    const mw = Math.min(L.W - 48, 320);
+    const mh = 210;
+    const mx = (L.W - mw) * 0.5;
+    const my = (L.H - mh) * 0.5;
+    this.enamel.key(mx, my, mw, mh, 22);
+    this.drawSpriteFit('icon_crown', L.W * 0.5, my - 4, 52, 42);
+
+    ctx.textAlign = 'center';
+    ctx.font = `900 24px ${FONT}`;
+    ctx.fillStyle = INK_DARK;
+    ctx.fillText(won ? '日历挑战通关!' : '挑战步数/时间耗尽', L.W * 0.5, my + 58);
+
+    const bw = mw - 44;
+    const bx = mx + 22;
+    this.enamel.choice(bx, my + 98, bw, 44, won ? '下一关日历' : '继续挑战', true);
+    this.addHit(won ? 'cal_next' : 'cal_revive', bx, my + 98, bw, 44);
+
+    this.enamel.choice(bx, my + 152, bw, 38, '重新挑战本关', false);
+    this.addHit('btn_restart', bx, my + 152, bw, 38);
+    ctx.restore();
+  }
+
+  private drawNoMovesModal(blend: number): void {
+    const ctx = this.ctx;
+    const L = this.layout;
+    ctx.save();
+    ctx.fillStyle = `rgba(14, 34, 24, ${(0.58 * blend).toFixed(3)})`;
+    ctx.fillRect(0, 0, L.W, L.H);
+
+    const sc = 0.88 + 0.12 * easeOutBack(blend, 1.5);
+    ctx.globalAlpha = blend;
+    ctx.translate(L.W * 0.5, L.H * 0.5);
+    ctx.scale(sc, sc);
+    ctx.translate(-L.W * 0.5, -L.H * 0.5);
+
+    const mw = Math.min(L.W - 48, 320);
+    const mh = 186;
+    const mx = (L.W - mw) * 0.5;
+    const my = (L.H - mh) * 0.5;
+    this.enamel.key(mx, my, mw, mh, 22);
+    ctx.textAlign = 'center';
+    ctx.font = `900 22px ${FONT}`;
+    ctx.fillStyle = INK_DARK;
+    ctx.fillText('牌面暂时无路可走', L.W * 0.5, my + 50);
+    ctx.font = `700 13px ${FONT}`;
+    ctx.fillStyle = '#7c532c';
+    ctx.fillText('可回退至最近检查点继续冲关', L.W * 0.5, my + 82);
+
+    const bw = mw - 44;
+    const bx = mx + 22;
+    this.enamel.choice(bx, my + 114, bw, 46, '从检查点重开', true);
+    this.addHit('btn_checkpoint_retry', bx, my + 114, bw, 46);
+    ctx.restore();
+  }
+
+  private drawToast(toast: ToastBanner): void {
+    const ctx = this.ctx;
+    const L = this.layout;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, toast.alpha));
+    const tw = Math.min(L.W - 48, 286);
+    const th = toast.subText ? 54 : 38;
+    const tx = (L.W - tw) * 0.5;
+    const ty = this.table ? L.trayY - th - 6 + toast.yOff * 0.18 : L.trayY + 18 + toast.yOff;
+    this.enamel.key(tx, ty, tw, th, 16, true);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = toast.color;
+    ctx.font = `900 15px ${FONT}`;
+    ctx.fillText(toast.text, L.W * 0.5, toast.subText ? ty + 19 : ty + th * 0.5 + 0.5);
+    if (toast.subText) {
+      ctx.fillStyle = '#fff3d6';
+      ctx.font = `700 11.5px ${FONT}`;
+      ctx.fillText(toast.subText, L.W * 0.5, ty + 38);
+    }
+    ctx.restore();
+  }
+}
