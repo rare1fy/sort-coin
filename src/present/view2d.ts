@@ -515,13 +515,17 @@ export class TableView {
   }
 
   private grip?: Grip;
+  private pressY = 0;
   private liftTime = 0;
   private readonly lifting: GripPose[] = [];
 
   // Interpolate from the actual lifted grooves, including when the release
   // comes before the first frame of the drag. Draw and release use one pose.
   private heldPose(g: Grip, i: number) {
-    const p = g.pose(this.layout, i);
+    const lift = g.tool
+      ? Math.min(this.layout.H * 0.094, this.layout.slotRects[2].w * 1.16)
+      : gripLift(this.layout, g.y - this.pressY);
+    const p = g.pose(this.layout, i, lift);
     const start = this.lifting[i];
     if (g.tool || !start || this.liftTime >= 0.126) return p;
     const back = g.uids.length - 1 - i;
@@ -541,6 +545,7 @@ export class TableView {
   private pressed?: HitRegion2D;
 
   pressAt(x: number, y: number) {
+    this.pressY = y;
     this.pressed = this.hitTest(x, y) ?? undefined;
     if (this.pressed?.id === 'booster') this.pushTool(this.pressed.payload);
     if (this.pressed?.id === 'title_start_main') this.setDealHeld(true);
@@ -1797,10 +1802,11 @@ export class TableView {
       }
     }
 
-    // Keep direct aiming across rows. Near the bottom rim the lifted coin
-    // can still be in a pocket while the finger is already over Deal.
-    let slotIndex = this.slotIndexAt(x, y);
-    if (mode === 'drop' && slotIndex < 0) slotIndex = this.slotIndexAt(x, y - gripLift(L));
+    // Project the lead coin, even if the finger is over a different pocket.
+    // A finger on the far rim can still aim when the coin has cleared the board.
+    const drop = mode === 'drop';
+    let slotIndex = this.slotIndexAt(x, drop ? y - gripLift(L, y - this.pressY) : y);
+    if (drop && slotIndex < 0) slotIndex = this.slotIndexAt(x, y);
     if (slotIndex < 0) return null;
     if (slotIndex === quickRentIndex(snap)) return { kind: 'slot', slotIndex, isQuickRent: true };
     if (mode === 'coin') {
@@ -2307,13 +2313,15 @@ export class TableView {
 
     const drawOrder = [10, 11, 12, 13, 14, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4];
 
+    const aimed = this.grip && !this.grip.tool && this.grip.capacity > 0 ? this.grip.hover : -1;
     for (const slotIdx of drawOrder) {
       const sm = snap.slots[slotIdx];
       const r = this.layout.slotRects[slotIdx];
       if (!sm || !r) continue;
 
       const isValidTarget = this.isDestination(slotIdx);
-      const hlAlpha = this.slotHighlightAlpha[slotIdx] ?? 0;
+      // Make the destination legible even with the count under the finger.
+      const hlAlpha = aimed === slotIdx ? 1 : this.slotHighlightAlpha[slotIdx] * (aimed >= 0 ? 0.32 : 1);
 
       if (this.table) {
         if (hlAlpha > 0.01 && this.table.paintShade)

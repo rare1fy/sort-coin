@@ -3,9 +3,9 @@ import { TableControls, validTargets } from '../src/controls';
 import { PocketSortEngine } from '../src/core/engine';
 import { SeededDealRandom } from '../src/core/rng';
 import { BoosterType as Tool, CoinType, GameMode, SlotState, type GameEvent } from '../src/core/types';
-import { layoutFor, slotAt } from '../src/present/enamel/layout';
+import { layoutFor, seat, slotAt } from '../src/present/enamel/layout';
 import { quickRentIndex } from '../src/present/enamel/rack';
-import { gripPose } from '../src/present/grip';
+import { gripLift, gripPose } from '../src/present/grip';
 import { TableView } from '../src/present/view2d';
 
 // Keep the real projection and board picking without creating a WebGL context.
@@ -83,17 +83,70 @@ function setup() {
   };
 }
 
-function phoneBoard() {
+function phoneBoard(width = 427, height = 832) {
   const game = setup();
   const safe = { left: 0, top: 0, right: 0, bottom: 0 };
-  const layout = layoutFor(427, 832, safe);
+  const layout = layoutFor(width, height, safe);
   const table = new TableView({} as HTMLCanvasElement);
   table.resize(layout.W, layout.H, 1, safe);
+  game.view.pressAt.mockImplementation(table.pressAt.bind(table));
   game.view.pickBoard = table.pickBoard.bind(table);
   return { ...game, layout };
 }
 
 describe('Table gestures', () => {
+  it('keeps a horizontal drag of a single coin on its row even with an open pocket above', () => {
+    const { send, engine, layout, sync, view } = phoneBoard();
+    engine.tapSlot(5);
+    engine.tapSlot(0);
+    engine.tapSlot(1);
+    sync();
+    const start = seat(layout, 3, 0);
+    const end = seat(layout, 0, 0);
+    send('down', start.x, start.y);
+    send('move', end.x, end.y);
+    expect(view.dragCoins).toHaveBeenLastCalledWith(expect.anything(), end.x, end.y, 0, 1);
+    send('up', end.x, end.y);
+    expect(engine.slots[0].coins).toHaveLength(1);
+    expect(engine.slots[5].coins).toHaveLength(0);
+  });
+
+  it.each([
+    // Calendar 21 also allows a move into the pocket under the finger.
+    [14, 3, 6, 1, 144, 460],
+    [14, 3, 12, 7, 214, 330],
+    [21, 4, 14, 9, 342, 330],
+  ])('aims with the lead coin on day %i from %i to %i, not the finger over %i', (day, src, dst, below, x, y) => {
+    const { send, engine, sync, view, layout, events } = phoneBoard();
+    engine.startCalendarLevel(day);
+    sync();
+    const origin = layout.slotRects[src];
+    const before = engine.slots[below].coins.map((c) => c.uid);
+    send('down', origin.x + origin.w / 2, 502);
+    const lead = gripPose(layout, x, y, 0, 0, 0);
+    expect(slotAt(layout, lead.x, lead.y)).toBe(dst);
+    expect(slotAt(layout, x, y)).toBe(below);
+    send('move', x, y);
+    expect(view.dragCoins).toHaveBeenLastCalledWith(expect.anything(), x, y, dst, 2);
+    send('up', x, y);
+    expect(events.filter((e) => e.type === 'move')).toMatchObject([{ srcSlot: src, dstSlot: dst }]);
+    expect(engine.slots[below].coins.map((c) => c.uid)).toEqual(before);
+  });
+
+  it.each([[320, 568], [390, 844], [427, 832], [768, 1024]])(
+    'accepts both direct center aiming and the lifted coin across all rows at %i x %i',
+    (width, height) => {
+      const { engine, view, layout } = phoneBoard(width, height);
+      const snap = engine.getSnapshot();
+      for (const [index, r] of layout.slotRects.entries()) {
+        const x = r.x + r.w / 2;
+        for (const y of [r.y + r.h / 2, ...[0.1, 0.5, 0.9].map((t) => r.y + r.h * t + gripLift(layout))]) {
+          expect(view.pickBoard(x, y, snap, 'drop')).toMatchObject({ slotIndex: index });
+        }
+      }
+    },
+  );
+
   it('previews and merges the three blue coins when the finger reaches Deal below the middle pocket', () => {
     const { send, engine, sync, actions, view, layout } = phoneBoard();
     for (const index of [5, 0, 1, 1, 2, 3, 2]) engine.tapSlot(index);

@@ -17,10 +17,12 @@ const OMEGA = 28;
 const DECAY = 17;
 const FREQUENCY = Math.sqrt(OMEGA * OMEGA - DECAY * DECAY);
 
-// Share the steady lift with drop picking. Spring motion and screen clamps
-// only affect the drawing, so a stationary finger keeps the same target.
-export function gripLift(l: LayoutMetrics) {
-  return Math.min(l.H * 0.094, l.slotRects[2].w * 1.16);
+// A short stack starts near the far lip. Lift less on horizontal strokes,
+// then clear the finger as it travels between rows. Grow the lift more
+// slowly on downward strokes so the face keeps moving with the pointer.
+export function gripLift(l: LayoutMetrics, travelY = Infinity) {
+  const lift = l.slotRects[2].w * 0.35 + Math.max(-travelY * 0.8, travelY * 0.4);
+  return Math.min(lift, l.slotRects[7].h * 0.45);
 }
 
 export function gripPose(
@@ -31,12 +33,13 @@ export function gripPose(
   back: number,
   spread: number,
   sway = 0,
+  lift = gripLift(l),
 ): GripPose {
   const size = l.slotRects[2].w;
   const edge = size * 0.72;
-  const offset = gripLift(l);
   const tx = Math.max(edge, Math.min(l.W - edge, x));
-  const ty = Math.max(l.trayY - size * 0.54, Math.min(l.trayY + l.trayH, y - offset - size * sway * 0.07));
+  // Keep the numbered face on the pick point while the trailing coins sway.
+  const ty = Math.max(l.trayY - size * 0.54, Math.min(l.trayY + l.trayH, y - lift));
   const tail = back * spread;
   const trail = back * 0.023 + tail * bank * (0.55 + 0.1 * tail);
   return {
@@ -124,7 +127,7 @@ export class Grip {
     this.bank = this.lagX * weight;
     this.sway = this.lagY * weight;
   }
-  pose(L: LayoutMetrics, index: number) {
+  pose(L: LayoutMetrics, index: number, lift?: number) {
     return gripPose(
       L,
       this.x,
@@ -133,6 +136,7 @@ export class Grip {
       Math.max(0, this.uids.length - 1 - index),
       Math.min(0.123, 0.88 / Math.max(1, this.uids.length - 1)),
       this.sway,
+      lift,
     );
   }
 }
