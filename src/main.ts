@@ -665,12 +665,14 @@ function bootstrap(): void {
   const pause = () => {
     if (suspended) return;
     suspended = true;
+    audio.setVisible(false);
     cancelInput();
     persist();
   };
   const resume = () => {
     cancelInput();
     suspended = false;
+    audio.setVisible(true);
     prevTime = plat.now();
   };
   const mini = typeof wx !== 'undefined' ? wx : typeof tt !== 'undefined' ? tt : null;

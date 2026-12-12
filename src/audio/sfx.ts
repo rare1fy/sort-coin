@@ -7,6 +7,7 @@ import { SFX_BASE64 } from '../assets/sfxData';
 import { G } from '../platform/index';
 
 function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
+  if (typeof wx !== 'undefined' && wx.base64ToArrayBuffer) return wx.base64ToArrayBuffer(b64);
   const bin = atob(b64);
   const len = bin.length;
   const bytes = new Uint8Array(len);
@@ -16,15 +17,21 @@ function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
 
 export class MintAudio {
   private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
   private sfxBus: GainNode | null = null;
   private readonly buffers = new Map<string, AudioBuffer>();
   private readonly variantsByPrefix = new Map<string, string[]>();
   private readonly lastPicked = new Map<string, number>();
+  private readonly voices = new Set<AudioScheduledSourceNode>();
   private decodingStarted = false;
+  private visible = true;
+  private interrupted = false;
   private _muted = false;
 
   constructor() {
+    if (typeof wx !== 'undefined') {
+      wx.onAudioInterruptionBegin?.(() => { this.interrupted = true; this.stopVoices(); });
+      wx.onAudioInterruptionEnd?.(() => { this.interrupted = false; });
+    }
     for (const key of Object.keys(SFX_BASE64)) {
       const m = key.match(/^(.+)_\d+$/);
       if (m) {
@@ -42,62 +49,95 @@ export class MintAudio {
 
   set muted(val: boolean) {
     this._muted = val;
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(val ? 0.0001 : 0.88, this.ctx.currentTime, 0.04);
+    if (val) this.stopVoices();
+  }
+
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    if (!visible) this.stopVoices();
+  }
+
+  private stopVoices(): void {
+    for (const source of this.voices) {
+      try { source.stop(); } catch { /* already ended */ }
     }
+    this.voices.clear();
+  }
+
+  // Count scheduled sounds as well. Some mini-game hosts omit onended.
+  private startVoice(source: AudioScheduledSourceNode, when: number): void {
+    if (this.voices.size >= 24) {
+      const oldest = this.voices.values().next().value;
+      if (oldest) {
+        this.voices.delete(oldest);
+        try { oldest.stop(); } catch { /* already ended */ }
+      }
+    }
+    source.onended = () => this.voices.delete(source);
+    source.start(when);
+    this.voices.add(source);
   }
 
   private ensureContext(): AudioContext | null {
+    if (this._muted || !this.visible || this.interrupted) return null;
     if (!this.ctx) {
       try {
-        if (typeof wx !== 'undefined' && typeof wx.createWebAudioContext === 'function') {
-          this.ctx = wx.createWebAudioContext();
-        } else {
-          const Ctor = G.AudioContext || G.webkitAudioContext;
-          if (Ctor) this.ctx = new Ctor();
-        }
-        if (this.ctx) {
-          const comp = this.ctx.createDynamicsCompressor();
+        const Ctor = G.AudioContext || G.webkitAudioContext;
+        const ctx: AudioContext = typeof wx !== 'undefined' && wx.createWebAudioContext
+          ? wx.createWebAudioContext() : new Ctor();
+        const bus = ctx.createGain();
+        let output: AudioNode = ctx.destination;
+        try {
+          const comp = ctx.createDynamicsCompressor();
           comp.threshold.value = -14;
           comp.knee.value = 12;
           comp.ratio.value = 4;
           comp.attack.value = 0.004;
           comp.release.value = 0.16;
-
-          this.masterGain = this.ctx.createGain();
-          this.masterGain.gain.value = this._muted ? 0.0001 : 0.88;
-          this.masterGain.connect(comp);
-          comp.connect(this.ctx.destination);
-
-          this.sfxBus = this.ctx.createGain();
-          this.sfxBus.gain.value = 0.88;
-          this.sfxBus.connect(this.masterGain);
-        }
+          comp.connect(output);
+          output = comp;
+        } catch { /* A compressor is optional on mobile hosts. */ }
+        bus.gain.value = output === ctx.destination ? 0.52 : 0.77;
+        bus.connect(output);
+        this.sfxBus = bus;
+        this.ctx = ctx;
       } catch {
         return null;
       }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    if (this.ctx.state === 'suspended') {
+      try { this.ctx.resume?.()?.catch?.(() => {}); } catch { return null; }
     }
-    if (this.ctx && !this.decodingStarted) {
+    if (!this.decodingStarted) {
       this.decodingStarted = true;
-      void this.decodeAllSamples(this.ctx);
+      this.decodeAllSamples(this.ctx);
     }
     return this.ctx;
   }
 
-  private async decodeAllSamples(ctx: AudioContext): Promise<void> {
-    const jobs = Object.entries(SFX_BASE64).map(async ([name, b64]) => {
-      try {
-        const ab = decodeBase64ToArrayBuffer(b64);
-        const audioBuf = await ctx.decodeAudioData(ab);
-        this.buffers.set(name, audioBuf);
-      } catch {
-        /* ignore unsupported runtime decode */
+  // Leave the first touch free for pickup and start with the menu and coin cues.
+  private decodeAllSamples(ctx: AudioContext): void {
+    const queue = Object.keys(SFX_BASE64).sort((a, b) =>
+      Number(b.startsWith('ui_click')) - Number(a.startsWith('ui_click')));
+    let cursor = 0;
+    const batch = () => {
+      if (!this.visible || this._muted || this.interrupted) {
+        this.decodingStarted = false;
+        return;
       }
-    });
-    await Promise.all(jobs);
+      for (let i = 0; i < 3 && cursor < queue.length; i++) {
+        const name = queue[cursor++];
+        if (this.buffers.has(name)) continue;
+        const receive = (buf: AudioBuffer) => { if (buf) this.buffers.set(name, buf); };
+        try {
+          const data = decodeBase64ToArrayBuffer(SFX_BASE64[name]);
+          const result = ctx.decodeAudioData(data, receive, () => {});
+          result?.then?.(receive, () => {});
+        } catch { /* Hosts with no MP3 decoder can still play the synth cue. */ }
+      }
+      if (cursor < queue.length) setTimeout(batch, 16);
+    };
+    setTimeout(batch, 0);
   }
 
   unlock(): void {
@@ -113,17 +153,21 @@ export class MintAudio {
     const buf = this.buffers.get(key);
     if (!buf) return false;
 
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = Math.max(0.55, Math.min(2.0, rate * (1 + (Math.random() * 2 - 1) * jitter)));
-
-    const g = ctx.createGain();
-    g.gain.value = Math.max(0.05, gain * (1 + (Math.random() * 2 - 1) * jitter * 0.45));
-
-    src.connect(g);
-    g.connect(this.sfxBus);
-    src.start(ctx.currentTime + delay);
-    return true;
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      if (src.playbackRate) {
+        src.playbackRate.value = Math.max(0.55, Math.min(2, rate * (1 + (Math.random() * 2 - 1) * jitter)));
+      }
+      const g = ctx.createGain();
+      g.gain.value = Math.max(0.05, gain * (1 + (Math.random() * 2 - 1) * jitter * 0.45));
+      src.connect(g);
+      g.connect(this.sfxBus);
+      this.startVoice(src, ctx.currentTime + delay);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Plays a randomized non-repeating take from a Stable Audio 3 cue group with subtle pitch/gain variation. */
@@ -150,18 +194,20 @@ export class MintAudio {
     if (this._muted) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxBus) return;
-    const t = ctx.currentTime + delay;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, t);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(gain, t + 0.006);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    osc.connect(g);
-    g.connect(this.sfxBus);
-    osc.start(t);
-    osc.stop(t + dur + 0.02);
+    try {
+      const t = ctx.currentTime + delay;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(gain, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(g);
+      g.connect(this.sfxBus);
+      this.startVoice(osc, t);
+      osc.stop(t + dur + 0.02);
+    } catch { /* Audio capability must never block a touch. */ }
   }
 
   /** Crisp close-mic ceramic poker-chip lift on slot select */
