@@ -17,13 +17,23 @@ type Paint = Pick<EnamelHud, 'c' | 'text' | 'key' | 'choice' | 'sparkle' | 'font
 type Context = CanvasRenderingContext2D;
 type MenuState = Pick<
   Render2DState,
-  'showTitle' | 'drawerOpen' | 'calendarPage' | 'completedCalendars' | 'muted' | 'vibration'
+  'showTitle' | 'drawerOpen' | 'calendarPage' | 'completedCalendars' | 'pausedDays' | 'muted' | 'vibration'
 > & { snap: Pick<Render2DState['snap'], 'mode' | 'campaignId'> };
 
 function dot(c: Context, x: number, y: number, r: number, fill: string | CanvasGradient) {
   c.beginPath();
   c.arc(x, y, r, 0, Math.PI * 2);
   c.fillStyle = fill;
+  c.fill();
+}
+
+function resumeMark(c: Context, x: number, y: number) {
+  dot(c, x, y, 7, '#713f1c');
+  c.fillStyle = '#ffe28a';
+  c.beginPath();
+  c.moveTo(x - 2, y - 4);
+  c.lineTo(x + 4, y);
+  c.lineTo(x - 2, y + 4);
   c.fill();
 }
 
@@ -328,7 +338,12 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     const total = CALENDAR_LEVELS.length;
     const pages = Math.ceil(total / calendarsPerPage);
     const page = Math.max(0, Math.min(st.calendarPage, pages - 1));
-    p.text('已完成  ' + st.completedCalendars.size + ' / ' + total, cx, y + 73, 15, gold);
+    const count = '已完成  ' + st.completedCalendars.size + ' / ' + total;
+    if (st.pausedDays?.size) {
+      p.text(count, cx - width * 0.205, y + 73, 15, gold, width * 0.52);
+      p.text('可继续', cx + width * 0.28, y + 73, 14, gold);
+      resumeMark(c, cx + width * 0.28 - 31, y + 73);
+    } else p.text(count, cx, y + 73, 15, gold);
     const gap = 9;
     const cw = (width - 3 * gap) / 4,
       ch = (h - 164 - 4 * gap) / 5;
@@ -339,6 +354,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
         by = y + 94 + Math.floor(i / 4) * (ch + gap);
       const done = st.completedCalendars.has(idx);
       p.choice(bx, by, cw, ch, String(idx), done);
+      if (st.pausedDays?.has(idx)) resumeMark(c, bx + 12, by + 12);
       if (done) {
         c.strokeStyle = '#84ffb9';
         c.lineWidth = 2.1;

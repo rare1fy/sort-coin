@@ -56,7 +56,10 @@ import {
   type ResolvedStageData,
 } from './progress';
 import { fisherYatesShuffle, LiveDealRandom, type IDealRandom } from './rng';
-import { integer, knownCampaign, readBoard, validHardDeal, validSimplifier, validStreak, validWindow } from './save';
+import {
+  integer, knownCampaign, packDay, readBoard, unpackDay, validHardDeal,
+  validSimplifier, validStreak, validWindow, type CalendarRun,
+} from './save';
 import {
   getBoardLastTier,
   getBoardStartTier,
@@ -133,6 +136,7 @@ export interface SerializedProgress {
   mergesTotal: number;
   winStreak: WinStreakState;
   completedCalendars: number[];
+  calendarRuns?: CalendarRun[];
 }
 
 export class PocketSortEngine {
@@ -187,6 +191,18 @@ export class PocketSortEngine {
   calendarTimerStarted = false;
   calendarStatus: 'playing' | 'won' | 'lost_time' | 'lost_moves' = 'playing';
   completedCalendars = new Set<number>();
+  private readonly days = new Map<number, CalendarRun>();
+  private dayStarted = false;
+  get pausedDays(): ReadonlyMap<number, CalendarRun> { return this.days; }
+
+  private storeDay(): void {
+    if (this.mode !== GameMode.CalendarSingle) return;
+    this.days.delete(this.calendarIndex);
+    if (this.calendarStatus === 'playing' && (this.dayStarted || this.calendarTimerStarted)) {
+      const day = packDay(this.calendarIndex, this.movesLeft, this.timeLeft, this.slots);
+      this.days.set(day.day, day);
+    }
+  }
 
   private undoStack: UndoEntry[] = [];
   private eventsQueue: GameEvent[] = [];
@@ -281,6 +297,7 @@ export class PocketSortEngine {
 
   /** Restore the exact board without replaying merges or paying rewards again. */
   resumeMainCampaign(): void {
+    this.storeDay();
     if (this.suspendedSlots) this.slots = this.suspendedSlots;
     this.suspendedSlots = null;
     if (this.mode !== GameMode.MainCampaign) this.undoStack = [];
@@ -297,7 +314,8 @@ export class PocketSortEngine {
   }
 
   /** Starts one of the 38 official Calendar Single-Level puzzles (`index = 1..38`). */
-  startCalendarLevel(calendarIndex: number): RawCalendarLevel {
+  startCalendarLevel(calendarIndex: number, resume = false): RawCalendarLevel {
+    this.storeDay();
     const lv =
       CALENDAR_LEVELS.find((c) => c.index === calendarIndex) ??
       CALENDAR_LEVELS[Math.max(0, Math.min(CALENDAR_LEVELS.length - 1, calendarIndex - 1))];
@@ -305,6 +323,9 @@ export class PocketSortEngine {
     if (this.mode === GameMode.MainCampaign) this.suspendedSlots = this.slots;
     this.mode = GameMode.CalendarSingle;
     this.calendarIndex = lv.index;
+    const saved = resume && this.days.get(lv.index);
+    this.days.delete(lv.index);
+    this.dayStarted = false;
     this.calendarFailType = lv.failType as SingleLevelFailType;
     this.movesLeft = lv.movesLeft;
     this.timeLeft = lv.timeLeft;
@@ -315,6 +336,19 @@ export class PocketSortEngine {
     this.activeBooster = BoosterType.None;
     this.undoStack = [];
     this.isNoMoreMoves = false;
+
+    // A previously played day is already stable. Don't replay any reveals,
+    // charges, rewards, or interactions on switching back to it.
+    this.eventsQueue = [];
+    const recovered = saved && unpackDay(saved);
+    if (saved && recovered) {
+      this.slots = recovered;
+      this.movesLeft = saved.moves;
+      this.timeLeft = saved.seconds;
+      this.dayStarted = true;
+      this.calendarTimerStarted = this.calendarFailType === SingleLevelFailType.Time;
+      return lv;
+    }
 
     const slots: SlotModel[] = [];
     for (let i = 0; i < BOARD_SLOTS_COUNT; i++) {
@@ -1320,7 +1354,8 @@ export class PocketSortEngine {
 
   /** Calendar Revive (+5 moves or +30s time per `GameplayData.SingleLevelParameters`). */
   reviveCalendarLevel(): boolean {
-    if (this.mode !== GameMode.CalendarSingle || this.calendarStatus === 'playing') return false;
+    if (this.mode !== GameMode.CalendarSingle ||
+        (this.calendarStatus !== 'lost_time' && this.calendarStatus !== 'lost_moves')) return false;
     if (this.calendarStatus === 'lost_moves') {
       this.movesLeft += GAME_CONFIG.singleLevel.additionalMovesCount;
     } else if (this.calendarStatus === 'lost_time') {
@@ -1760,6 +1795,7 @@ export class PocketSortEngine {
   }
 
   private rememberTurn(): void {
+    if (this.mode === GameMode.CalendarSingle) this.dayStarted = true;
     this.undoStack.push({ slots: cloneSlots(this.slots), movesLeft: this.movesLeft, mergesTotal: this.mergesTotal });
   }
 
@@ -1891,6 +1927,7 @@ export class PocketSortEngine {
   }
 
   exportProgress(): SerializedProgress {
+    this.storeDay();
     return {
       version: 2,
       slots: cloneSlots(this.suspendedSlots ?? this.slots),
@@ -1913,6 +1950,9 @@ export class PocketSortEngine {
       mergesTotal: this.mergesTotal,
       winStreak: { ...this.winStreak },
       completedCalendars: [...this.completedCalendars],
+      calendarRuns: Array.from(this.days.values(), day => ({
+        ...day, stacks: day.stacks.map(stack => stack && stack.map(([id, tier, gid]) => [id, tier, gid])),
+      })),
     };
   }
 
@@ -1992,6 +2032,16 @@ export class PocketSortEngine {
     if (integer(p.dealCountOnLevel)) this.dealCountOnLevel = p.dealCountOnLevel;
     if (integer(p.mergesTotal)) this.mergesTotal = p.mergesTotal;
     this.undoStack = [];
+    this.mode = GameMode.MainCampaign;
+    this.days.clear();
+    if (p.version === 2 && Array.isArray(p.calendarRuns)) {
+      for (const day of p.calendarRuns.slice(0, CALENDAR_LEVELS.length)) {
+        const slots = unpackDay(day);
+        if (!slots) continue;
+        this.reserveBoardIds(slots);
+        this.days.set(day.day, packDay(day.day, day.moves, day.seconds, slots));
+      }
+    }
     this.resumeMainCampaign();
   }
 }

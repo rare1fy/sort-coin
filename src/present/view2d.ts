@@ -72,6 +72,7 @@ export interface Render2DState {
   vibration: boolean;
   calendarPage: number;
   completedCalendars: Set<number>;
+  pausedDays?: ReadonlyMap<number, unknown>;
   activeHint: MoveHintResult | null;
   toast: ToastBanner | null;
   purchase: BoosterType;
@@ -221,7 +222,7 @@ interface CachedCoinMeta {
 }
 
 function getMintFont(): string {
-  const wxFont = (globalThis as any).__MINT_FONT__;
+  const wxFont = G.__MINT_FONT__;
   return wxFont
     ? `"${wxFont}", "MintRounded", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`
     : '"MintRounded", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
@@ -3432,13 +3433,13 @@ export class TableView {
     if (isCal) {
       const isMoves = snap.calendarFailType === SingleLevelFailType.Moves;
       if (isMoves) {
-        calLabel = `👣 ${snap.movesLeft}步`;
+        calLabel = `剩余 ${snap.movesLeft} 步`;
         calUrgent = snap.movesLeft <= 8;
       } else {
         const timeSec = Math.max(0, Math.ceil(snap.timeLeft));
         const mm = Math.floor(timeSec / 60);
         const ss = timeSec % 60;
-        calLabel = `⏱ ${mm}:${String(ss).padStart(2, '0')}`;
+        calLabel = `剩余 ${mm}:${String(ss).padStart(2, '0')}`;
         calUrgent = timeSec <= 25;
       }
       ctx.font = `900 13.5px ${FONT}`;

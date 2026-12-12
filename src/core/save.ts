@@ -1,3 +1,4 @@
+import { CALENDAR_LEVELS } from './data/calendarLevels';
 import { CAMPAIGNS } from './data/stagesData';
 import { cloneSlots, type CheckpointSimplifierState } from './checkpointSimplifier';
 import type { HardDealState } from './dealDifficulty';
@@ -7,6 +8,7 @@ import {
   COINS_PER_SLOT_CAPACITY,
   CoinType,
   CoverType,
+  SingleLevelFailType,
   SlotState,
   type SlotModel,
   type WinStreakState,
@@ -137,4 +139,62 @@ export function readBoard(slots: SlotModel[] | undefined, maxTier: number, opene
     }
   }
   return frontier > 0 && (opened === undefined || opened === frontier) ? cloneSlots(slots) : null;
+}
+
+// Each day has immutable slot definitions. Only write what actually changes,
+// keeping all 38 possible suspended puzzles small enough for synchronous saves.
+type Piece = [uid: number, tier: number, hiddenGroup: number];
+export interface CalendarRun {
+  day: number;
+  moves: number;
+  seconds: number;
+  stacks: (Piece[] | null)[]; // completed sockets are null
+}
+
+export function packDay(day: number, moves: number, seconds: number, slots: SlotModel[]): CalendarRun {
+  return {
+    day, moves, seconds,
+    stacks: slots.map(s => s.state === SlotState.Completed ? null :
+      s.coins.map((c): Piece => [c.uid, c.tier, c.type === CoinType.Hidden ? c.groupId : 0])),
+  };
+}
+
+export function unpackDay(run: CalendarRun): SlotModel[] | null {
+  if (!run || !integer(run.day, 1, CALENDAR_LEVELS.length) ||
+      !Array.isArray(run.stacks) || run.stacks.length !== BOARD_SLOTS_COUNT) return null;
+  const level = CALENDAR_LEVELS[run.day - 1];
+  if (!integer(run.moves, 0, level.movesLeft) || !Number.isFinite(run.seconds) ||
+      run.seconds < 0 || run.seconds > level.timeLeft ||
+      (level.failType === SingleLevelFailType.Time ? !run.seconds : !run.moves)) return null;
+
+  const ids = new Set<number>();
+  const tiers = new Set<number>();
+  for (const stack of level.board.slots) for (const pack of stack) tiers.add(pack[1]);
+  const remaining = new Map<number, number>();
+  const slots: SlotModel[] = [];
+  let completed = 0;
+  for (let i = 0; i < BOARD_SLOTS_COUNT; i++) {
+    const [state, price, openAtPlayerLevel] = level.slots[i];
+    const stack = run.stacks[i];
+    if (stack !== null && (!Array.isArray(stack) || stack.length > COINS_PER_SLOT_CAPACITY)) return null;
+    if (state !== SlotState.Opened && stack?.length !== 0) return null;
+    const slot: SlotModel = {
+      index: i, state: stack === null ? SlotState.Completed : state, price, openAtPlayerLevel,
+      coins: [], covers: [], slotTag: null, rentTimeLeft: 0,
+    };
+    if (stack === null) completed++;
+    for (const piece of stack ?? []) {
+      if (!Array.isArray(piece) || piece.length !== 3) return null;
+      const [uid, tier, groupId] = piece;
+      if (!integer(uid, 1) || ids.has(uid) || !tiers.has(tier) || !integer(groupId)) return null;
+      ids.add(uid);
+      remaining.set(tier, (remaining.get(tier) ?? 0) + 1);
+      slot.coins.push({ uid, tier, type: groupId ? CoinType.Hidden : CoinType.Default, groupId, stage: 0, maxStage: 0 });
+    }
+    if (slot.coins[slot.coins.length - 1]?.type === CoinType.Hidden) return null;
+    slots.push(slot);
+  }
+  if (!remaining.size || remaining.size + completed !== tiers.size) return null;
+  for (const n of remaining.values()) if (n !== COINS_PER_SLOT_CAPACITY) return null;
+  return slots;
 }

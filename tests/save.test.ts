@@ -1,9 +1,92 @@
 import { describe, expect, it } from 'vitest';
+import { CALENDAR_LEVELS } from '../src/core/data/calendarLevels';
 import { PocketSortEngine } from '../src/core/engine';
 import { SeededDealRandom } from '../src/core/rng';
 import { BoosterType, CoinType, CoverType, GameMode, SlotState } from '../src/core/types';
 
 const game = (seed = 47) => new PocketSortEngine(new SeededDealRandom(seed));
+
+describe('Calendar continuity', () => {
+  it('resumes all 38 independent puzzles without duplicate collections or spending', () => {
+    const g = game();
+    const main = g.exportProgress().slots;
+    g.boosterCounts[BoosterType.Hammer] = CALENDAR_LEVELS.length;
+    const played = new Map<number, ReturnType<typeof g.getSnapshot>>();
+    for (const { index } of CALENDAR_LEVELS) {
+      g.startCalendarLevel(index);
+      expect(g.activateBooster(BoosterType.Hammer)).toBe(true);
+      expect(g.tapSlot(g.slots.findIndex(s => s.coins.length > 0))).toBe(true);
+      g.tick(1.125);
+      played.set(index, g.getSnapshot());
+    }
+    const data = JSON.stringify(g.exportProgress());
+    expect(data.length).toBeLessThan(80000);
+    const restored = game(88);
+    restored.importProgress(JSON.parse(data));
+    expect(restored.pausedDays.size).toBe(38);
+    for (const [day, snap] of played) {
+      restored.startCalendarLevel(day, true);
+      expect(restored.slots, 'day ' + day).toEqual(snap.slots);
+      expect(restored.timeLeft).toBe(snap.timeLeft);
+      expect(restored.movesLeft).toBe(snap.movesLeft);
+      expect(restored.boosterCounts[BoosterType.Hammer]).toBe(0);
+      expect(restored.drainEvents()).toEqual([]);
+      expect(restored.canUndo).toBe(false);
+    }
+    restored.resumeMainCampaign();
+    expect(restored.slots).toEqual(main);
+  });
+
+  it('preserves the timer across a mode change, retires lost days, and handles revive and restart', () => {
+    const g = game();
+    g.startCalendarLevel(1, true);
+    expect(g.exportProgress().calendarRuns).toHaveLength(0);
+    g.tapSlot(0);
+    g.tick(12.75);
+    const seconds = g.timeLeft;
+    g.resumeMainCampaign();
+    g.tick(80);
+    g.startCalendarLevel(1, true);
+    expect(g.timeLeft).toBe(seconds);
+    expect(g.selectedSlot).toBeNull();
+    g.tick(seconds);
+    expect(g.calendarStatus).toBe('lost_time');
+    expect(g.exportProgress().calendarRuns).toHaveLength(0);
+    expect(g.reviveCalendarLevel()).toBe(true);
+    g.tick(1);
+    const restored = game();
+    restored.importProgress(g.exportProgress());
+    restored.startCalendarLevel(1, true);
+    expect(restored.timeLeft).toBe(29);
+    restored.restartFromCheckpoint();
+    expect(restored.exportProgress().calendarRuns).toHaveLength(0);
+    expect(restored.timeLeft).toBe(CALENDAR_LEVELS[0].timeLeft);
+  });
+
+  it('isolates a damaged day and preserves a partial transfer with its exact move cost', () => {
+    const g = game();
+    g.startCalendarLevel(1);
+    g.tapSlot(0);
+    g.startCalendarLevel(24);
+    const steps = g.movesLeft;
+    g.tapSlot(3);
+    g.tapSlot(4);
+    expect(g.movesLeft).toBe(steps - 1);
+    const data = g.exportProgress();
+    data.calendarRuns![0].stacks[0]![0][0] = -1;
+    const restored = game();
+    restored.importProgress(data);
+    expect([...restored.pausedDays.keys()]).toEqual([24]);
+    restored.startCalendarLevel(24, true);
+    expect(restored.movesLeft).toBe(steps - 1);
+    expect(restored.slots).toEqual(g.slots);
+    restored.activateBooster(BoosterType.Shuffle);
+    expect(restored.calendarStatus).toBe('won');
+    expect(restored.reviveCalendarLevel()).toBe(false);
+    expect(restored.exportProgress().calendarRuns).toHaveLength(0);
+    expect(restored.completedCalendars.has(24)).toBe(true);
+  });
+});
 
 describe('Campaign continuity', () => {
   it('returns to the same board after changing calendar puzzles, with shared inventory', () => {

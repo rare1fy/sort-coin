@@ -8,7 +8,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const outDir = path.join(rootDir, 'dist-wx');
 
-fs.rmSync(outDir, { recursive: true, force: true });
+// Keep the imported project's AppID and local DevTools preferences on rebuild.
+const projectPath = path.join(outDir, 'project.config.json');
+const project = fs.existsSync(projectPath) ? JSON.parse(fs.readFileSync(projectPath, 'utf8')) : {};
 fs.mkdirSync(outDir, { recursive: true });
 
 const wxPlugin = {
@@ -35,16 +37,14 @@ await esbuild.build({
   plugins: [wxPlugin],
 });
 
-// Copy subsetted rounded Chinese WOFF2 font for WeChat wx.loadFont()
-const fontSrc = path.join(rootDir, 'public/fonts/BrimBreezeRounded-Bold.woff2');
-let fontBytes = 0;
-if (fs.existsSync(fontSrc)) {
-  const fontOutDir = path.join(outDir, 'fonts');
-  fs.mkdirSync(fontOutDir, { recursive: true });
-  const fontDst = path.join(fontOutDir, 'BrimBreezeRounded-Bold.woff2');
-  fs.copyFileSync(fontSrc, fontDst);
-  fontBytes = fs.statSync(fontDst).size;
-}
+// WeChat needs a TrueType subset. WOFF2 remains exclusive to the browser.
+const fontOutDir = path.join(outDir, 'fonts');
+fs.mkdirSync(fontOutDir, { recursive: true });
+const fontDst = path.join(fontOutDir, 'MintRounded-WX.ttf');
+fs.copyFileSync(path.join(rootDir, 'src/assets/MintRounded-WX.ttf'), fontDst);
+fs.copyFileSync(path.join(rootDir, 'public/fonts/OFL.txt'), path.join(fontOutDir, 'OFL.txt'));
+fs.rmSync(path.join(fontOutDir, 'BrimBreezeRounded-Bold.woff2'), { force: true });
+const fontBytes = fs.statSync(fontDst).size;
 
 const adapter = fs.readFileSync(path.join(rootDir,'src/vendor/pxui/platform/minigame-adapter.js'),'utf8');
 const gameJs = `// WeChat Mini-Game Entry for 《珐琅铸币坊》
@@ -57,7 +57,11 @@ if (typeof GameGlobal !== 'undefined' && typeof wx !== 'undefined') {
   }
   if (typeof wx.loadFont === 'function') {
     try {
-      GameGlobal.__MINT_FONT__ = wx.loadFont('fonts/BrimBreezeRounded-Bold.woff2') || 'MintRounded';
+      var fontFamily = wx.loadFont('fonts/MintRounded-WX.ttf');
+      if (fontFamily) {
+        GameGlobal.__MINT_FONT__ = fontFamily;
+        if (typeof globalThis !== 'undefined') globalThis.__MINT_FONT__ = fontFamily;
+      }
     } catch (e) {}
   }
 }
@@ -79,16 +83,18 @@ fs.writeFileSync(
   'utf8',
 );
 fs.writeFileSync(
-  path.join(outDir, 'project.config.json'),
+  projectPath,
   JSON.stringify(
     {
+      ...project,
       description: '珐琅铸币坊 3D 微信小游戏包',
       compileType: 'game',
-      libVersion: '3.4.0',
-      appid: 'touristappid',
+      libVersion: project.libVersion || '3.4.0',
+      appid: process.env.WX_APPID || project.appid || 'touristappid',
       projectname: 'pocket-sort-enamel',
       setting: {
         urlCheck: false,
+        ...project.setting,
         es6: false,
         enhance: false,
         minified: true,
@@ -101,10 +107,16 @@ fs.writeFileSync(
 );
 
 const stat = fs.statSync(path.join(outDir, 'game.bundle.js'));
-const totalBytes = stat.size + fontBytes;
+function packageSize(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).reduce((total, entry) => {
+    const file = path.join(dir, entry.name);
+    return total + (entry.isDirectory() ? packageSize(file) : fs.statSync(file).size);
+  }, 0);
+}
+const totalBytes = packageSize(outDir);
 const kb = (stat.size / 1024).toFixed(1);
 const totalKb = (totalBytes / 1024).toFixed(1);
-console.log(`[wx] Built dist-wx/game.bundle.js (${kb} KB) + font (${(fontBytes / 1024).toFixed(1)} KB) = ${totalKb} KB — limit 4096 KB`);
-if (totalBytes > 4 * 1024 * 1024) {
-  throw new Error(`WeChat main package exceeded 4MB limit (${totalKb} KB)`);
+console.log(`[wx] Built dist-wx/game.bundle.js (${kb} KiB), font (${(fontBytes / 1024).toFixed(1)} KiB), total ${totalKb} / 4096 KiB`);
+if (totalBytes >= 4 * 1024 * 1024) {
+  throw new Error(`WeChat main package reached 4 MiB limit (${totalKb} KiB)`);
 }

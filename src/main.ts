@@ -298,10 +298,18 @@ function bootstrap(): void {
 
   const openCalendar = () => {
     const next = CALENDAR_LEVELS.find((level) => !engine.completedCalendars.has(level.index));
-    const index = engine.mode === GameMode.CalendarSingle ? engine.calendarIndex : (next?.index ?? 1);
+    const latest = Array.from(engine.pausedDays.keys()).pop();
+    const index = engine.mode === GameMode.CalendarSingle ? engine.calendarIndex : (latest ?? next?.index ?? 1);
     calendarPage = Math.floor((index - 1) / calendarsPerPage);
     drawerTab = 'calendar';
     drawerOpen = true;
+  };
+
+  const enterDay = (index: number) => {
+    drawerOpen = showTitle = false;
+    engine.startCalendarLevel(index, true);
+    syncAll();
+    persist();
   };
 
   const runButton = (hit: HitRegion2D) => {
@@ -323,9 +331,7 @@ function bootstrap(): void {
         syncAll();
         return;
       case 'title_start_calendar':
-        showTitle = false;
-        engine.startCalendarLevel(engine.calendarIndex || 1);
-        syncAll();
+        enterDay(engine.calendarIndex || 1);
         return;
       case 'title_demo_lategame':
         if (!GM) return;
@@ -355,6 +361,7 @@ function bootstrap(): void {
         drawerTab = 'campaign';
         return;
       case 'open_drawer_cal':
+        if (engine.mode === GameMode.CalendarSingle) persist();
         openCalendar();
         return;
       case 'close_drawer':
@@ -390,15 +397,13 @@ function bootstrap(): void {
         );
         return;
       case 'pick_calendar':
-        drawerOpen = false;
-        showTitle = false;
-        engine.startCalendarLevel(hit.payload);
-        syncAll();
+        enterDay(hit.payload);
         return;
       case 'switch_main':
         showTitle = drawerOpen = false;
         engine.resumeMainCampaign();
         syncAll();
+        persist();
         return;
       case 'booster':
         useTool(hit.payload as BoosterType);
@@ -432,13 +437,14 @@ function bootstrap(): void {
         persist();
         return;
       case 'cal_revive':
-        engine.reviveCalendarLevel();
-        syncAll();
+        if (engine.reviveCalendarLevel()) {
+          syncAll();
+          persist();
+        }
         return;
       case 'cal_next':
         if (engine.calendarIndex < CALENDAR_LEVELS.length) {
-          engine.startCalendarLevel(engine.calendarIndex + 1);
-          syncAll();
+          enterDay(engine.calendarIndex + 1);
         } else openCalendar();
         return;
       case 'btn_vibe':
@@ -690,11 +696,13 @@ function bootstrap(): void {
 
     if (!showTitle && !drawerOpen && !purchase) {
       const leaseBucket = lease ? Math.ceil(lease.rentTimeLeft / 10) : 0;
+      const dayClock = engine.calendarTimerStarted ? Math.ceil(engine.timeLeft / 10) : 0;
       engine.tick(dt);
       const tickEvs = engine.drainEvents();
       // Slots are shared with the engine. Refresh derived goals, target
       // masks and inventory only on mutations, including a silent expiry.
-      if (lease && Math.ceil(lease.rentTimeLeft / 10) !== leaseBucket) persist();
+      if (!tickEvs.length && ((lease && Math.ceil(lease.rentTimeLeft / 10) !== leaseBucket) ||
+          (dayClock && Math.ceil(engine.timeLeft / 10) !== dayClock))) persist();
       if (tickEvs.length || (lease && lease.state !== SlotState.RentOpened)) {
         if (!playable()) controls.cancel();
         syncAll(tickEvs);
@@ -753,6 +761,7 @@ function bootstrap(): void {
       drawerTab,
       calendarPage,
       completedCalendars: engine.completedCalendars,
+      pausedDays: engine.pausedDays,
       activeHint,
       purchase,
       toast,
