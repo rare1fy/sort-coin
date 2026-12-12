@@ -1,6 +1,6 @@
 // Shared HUD, animation and input. Retain Canvas2D for devices without WebGL.
 import { faceAnchor, guideCurve, paintGuide, shineGuide } from './guide';
-import { Grip, drawDropTarget, type GripPose } from './grip';
+import { Grip, drawDropTarget, gripLift, type GripPose } from './grip';
 import { Feedback, type FeedbackKind } from './feedback';
 import { boosterBlock, boosterPrice } from '../core/boosters';
 import { quickRentIndex, rentLidIndex, toolSeat, toolsFor, type GoalSeat } from './enamel/rack';
@@ -1775,14 +1775,21 @@ export class TableView {
     return null;
   }
 
+  private slotIndexAt(x: number, y: number) {
+    if (this.table) return slotAt(this.layout as EnamelLayout, x, y);
+    return this.layout.slotRects.findIndex(
+      (r) => x >= r.x - 4 && x <= r.x + r.w + 4 && y >= r.y - 12 && y <= r.y + r.h + 4,
+    );
+  }
+
   pickBoard(
     x: number,
     y: number,
     snap: EngineSnapshot,
-    preferCoinPick: boolean,
+    mode: 'slot' | 'coin' | 'drop' = 'slot',
   ): { kind: 'deal_button' } | { kind: 'slot'; slotIndex: number; coinIdx?: number; isQuickRent?: boolean } | null {
     const L = this.layout;
-    if (snap.mode === GameMode.MainCampaign) {
+    if (mode !== 'drop' && snap.mode === GameMode.MainCampaign) {
       const dx = Math.abs(x - L.dealCx);
       const dy = Math.abs(y - L.dealCy);
       if (dx <= L.dealW * 0.54 && dy <= L.dealH * 0.68) {
@@ -1790,38 +1797,23 @@ export class TableView {
       }
     }
 
-    const quickRentIdx = quickRentIndex(snap);
-    if (this.table) {
-      const layout = L as EnamelLayout;
-      const slotIndex = slotAt(layout, x, y);
-      if (slotIndex < 0) return null;
-      if (slotIndex === quickRentIdx) return { kind: 'slot', slotIndex, isQuickRent: true };
-      if (preferCoinPick) {
-        for (let coinIdx = snap.slots[slotIndex].coins.length - 1; coinIdx >= 0; coinIdx--) {
-          if (hitsCoin(layout, x, y, slotIndex, coinIdx)) return { kind: 'slot', slotIndex, coinIdx };
+    // Keep direct aiming across rows. Near the bottom rim the lifted coin
+    // can still be in a pocket while the finger is already over Deal.
+    let slotIndex = this.slotIndexAt(x, y);
+    if (mode === 'drop' && slotIndex < 0) slotIndex = this.slotIndexAt(x, y - gripLift(L));
+    if (slotIndex < 0) return null;
+    if (slotIndex === quickRentIndex(snap)) return { kind: 'slot', slotIndex, isQuickRent: true };
+    if (mode === 'coin') {
+      for (let coinIdx = snap.slots[slotIndex].coins.length - 1; coinIdx >= 0; coinIdx--) {
+        if (this.table) {
+          if (hitsCoin(L as EnamelLayout, x, y, slotIndex, coinIdx)) return { kind: 'slot', slotIndex, coinIdx };
+        } else {
+          const pt = this.getCoinPos(slotIndex, coinIdx);
+          if (Math.hypot(x - pt.x, y - pt.y) <= pt.size * 0.55) return { kind: 'slot', slotIndex, coinIdx };
         }
       }
-      return { kind: 'slot', slotIndex };
     }
-    for (let i = 0; i < L.slotRects.length; i++) {
-      const r = L.slotRects[i];
-      if (x >= r.x - 4 && x <= r.x + r.w + 4 && y >= r.y - 12 && y <= r.y + r.h + 4) {
-        const sm = snap.slots[i];
-        if (i === quickRentIdx) {
-          return { kind: 'slot', slotIndex: i, isQuickRent: true };
-        }
-        if (preferCoinPick && sm && sm.coins.length > 0) {
-          for (let ci = sm.coins.length - 1; ci >= 0; ci--) {
-            const pt = this.getCoinPos(i, ci);
-            if (Math.hypot(x - pt.x, y - pt.y) <= pt.size * 0.55) {
-              return { kind: 'slot', slotIndex: i, coinIdx: ci };
-            }
-          }
-        }
-        return { kind: 'slot', slotIndex: i };
-      }
-    }
-    return null;
+    return { kind: 'slot', slotIndex };
   }
 
   private addHit(id: string, x: number, y: number, w: number, h: number, payload?: any): void {

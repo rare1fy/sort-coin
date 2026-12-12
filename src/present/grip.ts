@@ -17,8 +17,12 @@ const OMEGA = 28;
 const DECAY = 17;
 const FREQUENCY = Math.sqrt(OMEGA * OMEGA - DECAY * DECAY);
 
-// The same pose is sampled for rendering, docking and rejected drops. The
-// pointer stays on the hit plane. Only the fan is raised above the finger.
+// Share the steady lift with drop picking. Spring motion and screen clamps
+// only affect the drawing, so a stationary finger keeps the same target.
+export function gripLift(l: LayoutMetrics) {
+  return Math.min(l.H * 0.094, l.slotRects[2].w * 1.16);
+}
+
 export function gripPose(
   l: LayoutMetrics,
   x: number,
@@ -30,7 +34,7 @@ export function gripPose(
 ): GripPose {
   const size = l.slotRects[2].w;
   const edge = size * 0.72;
-  const offset = Math.min(l.H * 0.094, size * 1.16);
+  const offset = gripLift(l);
   const tx = Math.max(edge, Math.min(l.W - edge, x));
   const ty = Math.max(l.trayY - size * 0.54, Math.min(l.trayY + l.trayH, y - offset - size * sway * 0.07));
   const tail = back * spread;

@@ -115,7 +115,7 @@ export class TableControls {
       }
       if (!this.dragging) this.view.clearPress();
       this.dragging = true;
-      const over = this.view.hitTest(p.x, p.y) ? null : this.view.pickBoard(p.x, p.y, snap, false);
+      const over = this.view.hitTest(p.x, p.y) ? null : this.view.pickBoard(p.x, p.y, snap, tool ? 'slot' : 'drop');
       const hover = over?.kind === 'slot' ? over.slotIndex : -1;
       let valid: boolean;
       if (tool) {
@@ -162,7 +162,7 @@ export class TableControls {
       return;
     }
 
-    const picked = hit ? null : this.view.pickBoard(p.x, p.y, snap, false);
+    const picked = hit ? null : this.view.pickBoard(p.x, p.y, snap);
     const inside =
       !hit &&
       (press.kind === 'deal'
@@ -206,7 +206,7 @@ export class TableControls {
       return { kind: 'button', hit };
     }
     if (!this.actions.playing()) return null;
-    const pick = this.view.pickBoard(p.x, p.y, snap, snap.activeBooster === BoosterType.FreeMove);
+    const pick = this.view.pickBoard(p.x, p.y, snap, snap.activeBooster === BoosterType.FreeMove ? 'coin' : 'slot');
     if (!pick) return { kind: 'blank' };
     if (pick.kind === 'deal_button') {
       if (snap.activeBooster === BoosterType.None) {

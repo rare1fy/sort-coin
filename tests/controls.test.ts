@@ -3,8 +3,15 @@ import { TableControls, validTargets } from '../src/controls';
 import { PocketSortEngine } from '../src/core/engine';
 import { SeededDealRandom } from '../src/core/rng';
 import { BoosterType as Tool, CoinType, GameMode, SlotState, type GameEvent } from '../src/core/types';
+import { layoutFor, slotAt } from '../src/present/enamel/layout';
 import { quickRentIndex } from '../src/present/enamel/rack';
-import type { TableView } from '../src/present/view2d';
+import { gripPose } from '../src/present/grip';
+import { TableView } from '../src/present/view2d';
+
+// Keep the real projection and board picking without creating a WebGL context.
+vi.mock('../src/present/enamel/scene', () => ({
+  EnamelTable: { create: () => ({ ctx: {}, resize() {} }) },
+}));
 
 // Hit rectangles are deliberately simple here. The projection has separate tests.
 // x = 40 * slot index; y = 0 board, y = 50 deal, y = 100 toolbar.
@@ -17,11 +24,16 @@ function setup() {
     events.push(...engine.drainEvents());
     snap = engine.getSnapshot();
   };
-  const pickBoard: TableView['pickBoard'] = (x, y, s, prefer) => {
+  const pickBoard: TableView['pickBoard'] = (x, y, s, mode) => {
     if (y === 50) return { kind: 'deal_button' };
     const slotIndex = Math.round(x / 40);
     if (y >= 40 || slotIndex < 0 || slotIndex >= engine.slots.length) return null;
-    return { kind: 'slot', slotIndex, coinIdx: prefer ? y : undefined, isQuickRent: slotIndex === quickRentIndex(s) };
+    return {
+      kind: 'slot',
+      slotIndex,
+      coinIdx: mode === 'coin' ? y : undefined,
+      isQuickRent: slotIndex === quickRentIndex(s),
+    };
   };
   const view = {
     pickBoard,
@@ -71,7 +83,45 @@ function setup() {
   };
 }
 
+function phoneBoard() {
+  const game = setup();
+  const safe = { left: 0, top: 0, right: 0, bottom: 0 };
+  const layout = layoutFor(427, 832, safe);
+  const table = new TableView({} as HTMLCanvasElement);
+  table.resize(layout.W, layout.H, 1, safe);
+  game.view.pickBoard = table.pickBoard.bind(table);
+  return { ...game, layout };
+}
+
 describe('Table gestures', () => {
+  it('previews and merges the three blue coins when the finger reaches Deal below the middle pocket', () => {
+    const { send, engine, sync, actions, view, layout } = phoneBoard();
+    for (const index of [5, 0, 1, 1, 2, 3, 2]) engine.tapSlot(index);
+    sync();
+    expect(engine.slots[2].coins).toHaveLength(7);
+    const lead = gripPose(layout, 219, 623, 0, 0, 0);
+    expect(slotAt(layout, lead.x, lead.y)).toBe(2);
+    expect(view.pickBoard(219, 623, engine.getSnapshot())?.kind).toBe('deal_button');
+
+    send('down', 363, 468);
+    send('move', 219, 623);
+    expect(view.dragCoins).toHaveBeenLastCalledWith(expect.anything(), 219, 623, 2, 3);
+    send('up', 219, 623);
+    expect(engine.slots[4].coins).toHaveLength(0);
+    expect(engine.slots[2].coins.map((coin) => coin.tier)).toEqual([3]);
+    expect(actions.deal).not.toHaveBeenCalled();
+  });
+
+  it('returns the coins when released beyond the pocket, even after hovering over it', () => {
+    const { send, engine, actions, view, layout } = phoneBoard();
+    send('down', 363, 468);
+    send('move', 219, 545);
+    send('up', layout.dealCx, layout.dealCy);
+    expect(view.releaseDrag).toHaveBeenCalledWith(false);
+    expect(engine.slots[4].coins).toHaveLength(3);
+    expect(actions.deal).not.toHaveBeenCalled();
+  });
+
   it('keeps tap-to-select and tap-to-move, allowing small touch jitter', () => {
     const { send, tap, engine, view } = setup();
     send('down', 0);
