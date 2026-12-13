@@ -148,12 +148,13 @@ export interface CalendarRun {
   day: number;
   moves: number;
   seconds: number;
+  revived?: boolean;
   stacks: (Piece[] | null)[]; // completed sockets are null
 }
 
-export function packDay(day: number, moves: number, seconds: number, slots: SlotModel[]): CalendarRun {
+export function packDay(day: number, moves: number, seconds: number, slots: SlotModel[], revived = false): CalendarRun {
   return {
-    day, moves, seconds,
+    day, moves, seconds, revived,
     stacks: slots.map(s => s.state === SlotState.Completed ? null :
       s.coins.map((c): Piece => [c.uid, c.tier, c.type === CoinType.Hidden ? c.groupId : 0])),
   };

@@ -1,4 +1,4 @@
-// 《皇家筹码局 · Royal Mint Table》 Interactive 3D Board View:
+// 《码了个币》 Interactive 3D Board View:
 // - Luxury Emerald Casino Baize Table & Bottom-to-Top Lacquered Mahogany 3×5 Ribbed Coin Rack
 // - Real Metallic Bullion Coins with Parabolic Arc Flights, Squash-Stretch Landings & Golden Merge Bursts
 // - Physical 3D Big Emerald Deal Button ("发币") with Direct 3D Raycast Picking & Spring Push Animation!

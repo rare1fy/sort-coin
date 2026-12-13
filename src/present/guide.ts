@@ -1,5 +1,46 @@
 import { BARREL_HALF_DEPTH, COIN_TILT, DIAMETER, project, seatPoint, type EnamelLayout } from './enamel/layout';
 import type { Sparks } from './enamel/sparks';
+import { BoosterType, COINS_PER_SLOT_CAPACITY, CoinType, GameMode, type EngineSnapshot, type SlotModel } from '../core/types';
+
+/** Follow the board instead of a step counter. The player can merge in either
+ * direction, spend a tool, leave for a puzzle or reopen their save mid-lesson. */
+export function openingLesson(s: EngineSnapshot): [string, string] | null {
+  if (s.mode !== GameMode.MainCampaign || s.playerLevel !== 1 || s.activeBooster ||
+      s.dealCountOnLevel || s.isNoMoreMoves || s.goals[0]?.coinTier !== 4) return null;
+  let red = 0, blue = 0, wild = false;
+  for (const slot of s.slots) {
+    for (const coin of slot.coins) {
+      if (coin.type === CoinType.Rainbow) wild = true;
+      if (coin.type !== CoinType.Default) continue;
+      if (coin.tier === 1) red++;
+      else if (coin.tier === 2) blue++;
+    }
+  }
+  if (red >= COINS_PER_SLOT_CAPACITY) return ['同号满 10 枚', '合成高一级'];
+  if (blue >= COINS_PER_SLOT_CAPACITY) return ['凑齐 10 枚', '蓝色 2 号币'];
+  if (wild && s.slots.some(slot => slot.coins.some(c => c.type === CoinType.Default)))
+    return ['彩虹币可变色', '移到普通币上'];
+  return s.canDeal ? ['按下发币', '补充硬币'] : null;
+}
+
+/** Show the movable group at the source; at a valid destination preview a
+ * guaranteed completion or a split. Never infer a tier under a cover. */
+export function stackLabel(s: EngineSnapshot, slot: SlotModel, validTarget: boolean) {
+  const range = s.selectedRange;
+  if (s.selectedSlot === null || !range) return null;
+  const count = range.end - range.start + 1;
+  if (slot.index === s.selectedSlot) return { text: count + ' 枚', source: true };
+  if (!validTarget) return null;
+  const room = COINS_PER_SLOT_CAPACITY - slot.coins.length;
+  const coin = s.slots[s.selectedSlot].coins[range.end];
+  if (
+    slot.coins.length && room <= count && !slot.covers.length &&
+    s.activeBooster === BoosterType.None &&
+    (coin.type === CoinType.Default || coin.type === CoinType.Tied) &&
+    slot.coins.every(c => (c.type === CoinType.Default || c.type === CoinType.Tied) && c.tier === coin.tier)
+  ) return { text: s.mode === GameMode.CalendarSingle ? '收齐' : '合成', source: false };
+  return room < count ? { text: '+' + room, source: false } : null;
+}
 
 export type Anchor = { x: number; y: number; size: number };
 

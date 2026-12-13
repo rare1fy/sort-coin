@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CALENDAR_LEVELS } from '../src/core/data/calendarLevels';
 import { PocketSortEngine } from '../src/core/engine';
+import { CALENDAR_GOLD } from '../src/core/journal';
 import { SeededDealRandom } from '../src/core/rng';
 import { BoosterType as Tool, CoinType, SlotState, type SlotModel } from '../src/core/types';
 
@@ -13,6 +14,66 @@ const game = (day: number) => {
 
 const identities = (slots: SlotModel[]) =>
   slots.flatMap((s) => s.coins.map((c) => [c.uid, c.tier])).sort((a, b) => a[0] - b[0]);
+
+describe('Calendar rewards and continues', () => {
+  it('pays only the first clear, including when a completed puzzle is replayed after loading', () => {
+    const finish = (engine: PocketSortEngine) => {
+      expect(engine.activateBooster(Tool.Shuffle)).toBe(true);
+      expect(engine.calendarStatus).toBe('playing');
+      for (let i = 0; i < 15 && engine.calendarStatus === 'playing'; i++) {
+        const hint = engine.getHint();
+        expect(hint.kind).toBe('move');
+        expect(engine.tapSlot(hint.sourceSlot) && engine.tapSlot(hint.targetSlot)).toBe(true);
+      }
+    };
+    const g = game(24);
+    const balance = g.gold;
+    g.boosterCounts[Tool.Shuffle] = 2;
+    finish(g);
+    expect(g.drainEvents().filter(e => e.type === 'calendar_win')).toEqual([
+      { type: 'calendar_win', levelIndex: 24, firstClear: true, rewardGold: CALENDAR_GOLD },
+    ]);
+    const restored = game(1);
+    restored.importProgress(g.exportProgress());
+    restored.startCalendarLevel(24);
+    finish(restored);
+    expect(restored.drainEvents().filter(e => e.type === 'calendar_win')).toEqual([
+      { type: 'calendar_win', levelIndex: 24, firstClear: false, rewardGold: 0 },
+    ]);
+    expect(restored.gold).toBe(balance + CALENDAR_GOLD);
+  });
+
+  it('allows a single time extension per attempt, even after closing and resuming a puzzle', () => {
+    const g = game(1);
+    g.tapSlot(0);
+    g.tick(120);
+    expect(g.reviveCalendarLevel()).toBe(true);
+    const restored = game(2);
+    restored.importProgress(g.exportProgress());
+    restored.startCalendarLevel(1, true);
+    expect(restored.getSnapshot().calendarRevived).toBe(true);
+    expect(restored.timeLeft).toBe(30);
+    restored.tick(30);
+    expect(restored.reviveCalendarLevel()).toBe(false);
+    restored.restartFromCheckpoint();
+    expect(restored.getSnapshot().calendarRevived).toBe(false);
+    expect(restored.timeLeft).toBe(90);
+  });
+
+  it('keeps the five extra moves when restoring a move-limited game', () => {
+    const g = game(24);
+    g.movesLeft = 1;
+    g.tapSlot(3);
+    g.tapSlot(4);
+    expect(g.calendarStatus).toBe('lost_moves');
+    expect(g.reviveCalendarLevel()).toBe(true);
+    expect(g.canUndo).toBe(false);
+    g.resumeMainCampaign();
+    g.startCalendarLevel(24, true);
+    expect(g.movesLeft).toBe(5);
+    expect(g.getSnapshot().calendarRevived).toBe(true);
+  });
+});
 
 describe('Calendar coin conservation', () => {
   it('can finish each of the 38 actual boards by collecting intact tiers, including hidden coins', () => {
@@ -82,10 +143,20 @@ describe('Calendar coin conservation', () => {
     expect(g.canUndo).toBe(false);
   });
 
-  it('keeps every remaining UID through a hidden-board shuffle and exposes a playable chain', () => {
+  it('leaves a playable final pair even when a shuffle is used with one move left', () => {
+    const g = game(24);
+    g.movesLeft = 1;
+    expect(g.activateBooster(Tool.Shuffle)).toBe(true);
+    expect(g.calendarStatus).toBe('playing');
+    const hint = g.getHint();
+    expect(g.tapSlot(hint.sourceSlot) && g.tapSlot(hint.targetSlot)).toBe(true);
+    expect(g.calendarStatus).toBe('won');
+    expect(g.movesLeft).toBe(0);
+  });
+
+  it('keeps every remaining UID through a shuffle and exposes a playable chain on all 38 boards', () => {
     for (const level of CALENDAR_LEVELS) {
       const g = game(level.index);
-      if (!g.slots.some((s) => s.coins.some((c) => c.type === CoinType.Hidden))) continue;
       const before = identities(g.slots);
       expect(g.activateBooster(Tool.Shuffle)).toBe(true);
       expect(identities(g.slots)).toEqual(before);

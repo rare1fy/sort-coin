@@ -6,8 +6,7 @@ import {
   applyDealModifiers,
   DealDifficultyMode,
   DealDifficultyModifier,
-  evaluateDealDifficulty,
-  openingPressure,
+  nextDealDifficulty,
   selectDealModifiers,
   type DealModBoardSlotSnapshot,
   type PlannedDealPack,
@@ -470,17 +469,12 @@ export function executePocketSortDeal(ctx: DealExecutionContext): DealResult {
 
   // 2. Dynamic Difficulty evaluation
   const boardFullness = getBoardFullness(slots);
-  const diffState = evaluateDealDifficulty({
+  const diffState = nextDealDifficulty({
     playerLevel: ctx.playerLevel,
     lossCount: ctx.lossCount,
     cleanWinsInRow: ctx.cleanWinsInRow,
     boardFullness,
-  });
-  if (stage.opening && diffState.mode !== DealDifficultyMode.Easier) {
-    const pressure = openingPressure(stage.opening.pressure, ctx.lossCount, boardFullness);
-    diffState.mode = pressure ? DealDifficultyMode.Harder : DealDifficultyMode.None;
-    diffState.iterator = pressure;
-  }
+  }, stage.opening?.pressure);
   const activeModifiers = selectDealModifiers(diffState);
   const areMechanicsAllowed = !activeModifiers.includes(DealDifficultyModifier.DisableMechanics);
 
@@ -547,10 +541,17 @@ export function executePocketSortDeal(ctx: DealExecutionContext): DealResult {
   const shuffledOrder = [...availableSlots];
   shuffleDealSlots(shuffledOrder, random, 2);
   const slotsToFill = getSlotsToFillCount(shuffledOrder.length);
+  // A player who has cleared a buffer can still use it to sort a wide deal.
+  if (!stage.opening && slotsToFill < shuffledOrder.length) {
+    const empty = shuffledOrder.findIndex(i => !slots[i].coins.length && !slots[i].slotTag);
+    if (empty >= 0) {
+      [shuffledOrder[empty], shuffledOrder[slotsToFill]] = [shuffledOrder[slotsToFill], shuffledOrder[empty]];
+    }
+  }
   const slotsInDealOrder = shuffledOrder.slice(0, slotsToFill);
   // Short deals used to start at tier one every time, starving higher tiers
   // when only a few stacks had space. Rotate the start of the pool instead.
-  const offset = stage.opening && slotsToFill < tierPool.tiersCount ? random.rangeInt(0, tierPool.tiersCount) : 0;
+  const offset = slotsToFill < tierPool.tiersCount ? random.rangeInt(0, tierPool.tiersCount) : 0;
 
   // Virtual free space & planned regular packs
   const virtualCount = new Map<number, number>();
@@ -787,7 +788,9 @@ export function executePocketSortDeal(ctx: DealExecutionContext): DealResult {
       // Keep the goal within reach without dispensing a new tier directly.
       const count = stage.opening
         ? Math.min(rolledCount, tier === lastOpenedTier ? 2 : tier === lastOpenedTier - 1 ? 4 : 5)
-        : applyTierLimits(rolledCount, tier, tierPool.lastOpenedTier);
+        : tier === lastOpenedTier - 1
+          ? Math.min(3, rolledCount)
+          : applyTierLimits(rolledCount, tier, tierPool.lastOpenedTier);
       if (count >= 1) {
         plannedPacks.push({ slotIndex, tier, count, isLocked: false });
         virtualCount.set(slotIndex, (virtualCount.get(slotIndex) ?? 0) + count);

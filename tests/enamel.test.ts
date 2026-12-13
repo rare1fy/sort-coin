@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { EnamelTable } from '../src/present/enamel/scene';
 import {
   BARREL_HALF_DEPTH,
   COIN_TILT,
@@ -21,6 +22,23 @@ import {
 import { COINS_PER_SLOT_CAPACITY } from '../src/core/types';
 
 describe('Enamel table projection', () => {
+  it('keeps the display available for 2D if a WebGL probe is blocked or lacks instancing', () => {
+    const canvas = { getContext: vi.fn() } as unknown as HTMLCanvasElement;
+    const loseContext = vi.fn();
+    const probe = vi.fn()
+      .mockImplementationOnce(() => { throw new Error('WebGL unavailable'); })
+      .mockReturnValueOnce({ getExtension: (name: string) => name === 'WEBGL_lose_context' ? { loseContext } : null });
+    vi.stubGlobal('OffscreenCanvas', class { getContext = probe; });
+    try {
+      expect(EnamelTable.create(canvas, 'sans-serif')).toBeNull();
+      expect(EnamelTable.create(canvas, 'sans-serif')).toBeNull();
+      expect(loseContext).toHaveBeenCalledTimes(1);
+      expect(canvas.getContext).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('supersamples desktop and uses the phone density within the pixel budget', () => {
     expect(renderScale(427, 880, 1, true)).toBe(2);
     expect(renderScale(375, 667, 3)).toBe(2);

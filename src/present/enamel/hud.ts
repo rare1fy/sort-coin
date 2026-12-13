@@ -1,9 +1,11 @@
 import type { Casino2DSpriteKey } from '../../assets/casino2dAtlas';
-import { BoosterType, GameMode, SlotState, type SlotModel } from '../../core/types';
+import { BoosterType, COINS_PER_SLOT_CAPACITY, GameMode, SlotState, type EngineSnapshot, type SlotModel } from '../../core/types';
+import { getCurrentWinStreakReward } from '../../core/progress';
+import { openingLesson, stackLabel } from '../guide';
 import type { LayoutMetrics, Render2DState } from '../view2d';
 import { colorOf, giltText } from './coins';
 import type { EnamelTable } from './scene';
-import { goalSeat, toolNames, type Goal } from './rack';
+import { calendarSets, goalSeat, toolNames, type Goal } from './rack';
 import { boosterPackSize, boosterPrice } from '../../core/boosters';
 import { project, unproject, slotX, slotY, LENGTH, WELL, type EnamelLayout } from './layout';
 import { drawMenu, drawLobby, MenuMotion, type DrawerTab } from '../menu';
@@ -277,6 +279,7 @@ export class EnamelHud {
     pop: number,
     resonance: number,
     on: boolean,
+    finished = false,
   ) {
     this.balance(L, st, gold, pop, on, false);
     const s = st.snap,
@@ -299,9 +302,48 @@ export class EnamelHud {
         (moves ? s.movesLeft <= 8 : sec <= 25) ? '#ff9874' : ivory,
         h * 1.34,
       );
-      this.text('清空币槽', x + 1.18 * h, g.y, h * 0.36, ivory, h * 1.63);
+      const { done, total } = calendarSets(s.slots);
+      this.text('收齐', x + 0.73 * h, g.y, h * 0.34, '#ffda80', h * 0.79);
+      this.text(done + '/' + total + ' 组', x + 1.79 * h, g.y, h * 0.398, ivory, h * 1.21);
     } else if (g.dial === 'empty') {
       this.text('凑齐 10 枚合成', x, g.y, h * 0.35, ivory, h * 3.01);
+    } else if (g.checkpoint) {
+      const target = g.checkpoint;
+      // The goal plaque follows the outgoing level until the final coin lands.
+      const amount = finished ? target.targetCount : Math.min(target.currentCount, target.targetCount);
+      this.text('目标', x - h * 2.36, g.y, h * 0.35, '#ffda80', h * 0.81);
+      const progress = amount + '/' + target.targetCount;
+      this.text(progress, x + g.items[0].textX * h, g.y, h * 0.47, finished ? '#a4ffc6' : ivory, h * 1.25);
+      const lesson = openingLesson(s);
+      if (finished) {
+        this.text('目标达成', x + 1.74 * h, g.y, h * 0.362, '#a4ffc6', h * 1.9);
+      } else if (lesson) {
+        this.text(lesson[0], x + 1.74 * h, g.y - 0.17 * h, h * 0.293, '#ffda80', h * 1.94);
+        this.text(lesson[1], x + 1.74 * h, g.y + 0.177 * h, h * 0.295, ivory, h * 1.94);
+      } else {
+        this.text('连胜', x + 1.135 * h, g.y, h * 0.33, '#ffda80', h * 0.72);
+        const { merges } = getCurrentWinStreakReward(s.winStreak);
+        const c = this.c;
+        c.save();
+        for (let i = 0; i < merges; i++) {
+          const cx = x + h * (2.22 + (i - (merges - 1) / 2) * 0.309);
+          const lit = i < s.winStreak.mergesCount;
+          c.beginPath();
+          c.arc(cx, g.y, h * 0.127, 0, 2 * Math.PI);
+          c.fillStyle = lit ? '#ffad15' : '#062e2b';
+          c.fill();
+          c.strokeStyle = lit ? '#fff2ab' : '#729a83';
+          c.lineWidth = h * 0.026;
+          c.stroke();
+          if (lit) {
+            c.beginPath();
+            c.arc(cx - h * 0.036, g.y - h * 0.046, h * 0.044, 0, 2 * Math.PI);
+            c.fillStyle = ivory;
+            c.fill();
+          }
+        }
+        c.restore();
+      }
     } else {
       for (const item of g.items) {
         const cx = x + item.textX * h;
@@ -480,19 +522,24 @@ export class EnamelHud {
     c.restore();
   }
 
-  full(L: EnamelLayout, slot: number) {
-    const r = L.slotRects[slot];
-    const x = project(L, { x: slotX(slot), y: slotY(slot) - LENGTH / 2, z: 0 }).x;
+  stackBadge(L: EnamelLayout, snap: EngineSnapshot, slot: SlotModel, validTarget: boolean) {
+    const label = stackLabel(snap, slot, validTarget);
+    if (!label && slot.coins.length !== COINS_PER_SLOT_CAPACITY) return;
+    const r = L.slotRects[slot.index];
+    const x = project(L, { x: slotX(slot.index), y: slotY(slot.index) - LENGTH / 2, z: 0 }).x;
     const c = this.c;
-    const w = r.w * 0.49,
-      h = r.w * 0.169;
-    rect(c, x - w / 2, r.y + r.h - h * 0.85, w, h, h / 2);
-    c.fillStyle = '#093834';
+    const w = r.w * (label ? 0.71 : 0.53);
+    const h = r.w * (label ? 0.304 : 0.187);
+    const y = r.y + r.h - h * (label ? 0.52 : 0.35);
+    c.save();
+    rect(c, x - w / 2, y - h * 0.5, w, h, h / 2);
+    c.fillStyle = !label ? '#093834' : label.source ? '#61310b' : '#075344';
     c.fill();
-    c.strokeStyle = '#efcd89';
-    c.lineWidth = 0.75;
+    c.strokeStyle = !label ? '#efcd89' : label.source ? '#ffdf72' : '#76ffe0';
+    c.lineWidth = label ? 1.5 : 0.75;
     c.stroke();
-    this.text('10/10', x, r.y + r.h - h * 0.35, h * 0.81, ivory, w * 0.87);
+    this.text(label?.text ?? '10/10', x, y, h * (label ? 0.716 : 0.81), ivory, w * 0.87);
+    c.restore();
   }
 
   focus(c: Context, L: EnamelLayout, slot: number, alpha: number, target: boolean, time: number) {

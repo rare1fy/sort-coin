@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { CALENDAR_LEVELS } from '../src/core/data/calendarLevels';
-import { GameMode } from '../src/core/types';
+import { PocketSortEngine } from '../src/core/engine';
+import { readJournal } from '../src/core/journal';
 import { layoutFor } from '../src/present/enamel/layout';
 import { drawMenu, menuTab, MenuMotion, type DrawerTab } from '../src/present/menu';
 
-function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true) {
+function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true, gold = 120) {
   const layout = layoutFor(320, 568, { left: 0, top: 82, right: 0, bottom: 28 });
   const hits: Array<{ id: string; payload: unknown; x: number; y: number; w: number; h: number }> = [];
   // Capture actual hit registration, including the scale around the panel centre.
@@ -27,7 +28,14 @@ function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true
     },
     layout,
     {
-      snap: { mode: GameMode.MainCampaign, campaignId: 'full' },
+      snap: { ...new PocketSortEngine().getSnapshot(), gold },
+      journal: readJournal(undefined, 3, new Set()),
+      slotOffer: { index: 6, price: 600 },
+      journalPage: 0,
+      journalReceipt: '',
+      day: 1,
+      pausedDays: new Map(),
+      saveNotice: '',
       vibration: true,
       muted: false,
       drawerOpen: open,
@@ -87,6 +95,18 @@ describe('Player menu', () => {
   it('does not register controls early or while closing', () => {
     expect(targets('settings', false, 0, 0.4)).toHaveLength(0);
     expect(targets('calendar', true, 0, 0.9, false)).toHaveLength(0);
+  });
+
+  it('shows the selected puzzle, reward threshold and affordable purchases as separate actions', () => {
+    expect(targets('day', true).find(hit => hit.id === 'enter_day')?.payload).toBe(1);
+    expect(targets('journal', true).find(hit => hit.id === 'collect_stamp')?.payload).toBe(3);
+    expect(targets('slot').some(hit => hit.id === 'buy_slot')).toBe(false);
+    const paid = targets('slot', false, 0, 1, true, 600);
+    expect(paid.find(hit => hit.id === 'buy_slot')?.payload).toBe(6);
+    for (const tab of ['help', 'tools', 'obstacles'] as const) {
+      expect(targets(tab).filter(hit => hit.id === 'help_topic').map(hit => hit.payload))
+        .toEqual(['help', 'tools', 'obstacles']);
+    }
   });
 
   it('keeps all calendar targets reachable between the capsule and home indicator', () => {

@@ -56,6 +56,7 @@ function setup() {
       (engine.mode === GameMode.MainCampaign ? !engine.isNoMoreMoves : engine.calendarStatus === 'playing'),
     sync,
     button: vi.fn(),
+    offerSlot: vi.fn(),
     toolReady: () => true,
     useTool,
     pressDeal: vi.fn(),
@@ -189,6 +190,57 @@ describe('Table gestures', () => {
     expect(engine.mergesTotal).toBe(1);
   });
 
+  it('switches straight to a different colour and lets the second touch initiate a drag', () => {
+    const { send, tap, engine, events } = setup();
+    tap(0);
+    tap(2);
+    expect(engine.selectedSlot).toBe(2);
+    send('down', 40);
+    expect(engine.selectedSlot).toBe(1);
+    expect(events.some(e => e.type === 'move' || e.type === 'mistake')).toBe(false);
+    send('up', 0);
+    expect(engine.mergesTotal).toBe(1);
+    expect(engine.slots[2].coins).toHaveLength(4);
+    expect(events.filter(e => e.type === 'move')).toMatchObject([{ srcSlot: 1, dstSlot: 0 }]);
+  });
+
+  it('allows a free-move selection to change groups in a well before committing a single charge', () => {
+    const { send, engine, actions, sync } = setup();
+    engine.slots[0].coins[1].tier = 2;
+    sync();
+    actions.useTool(Tool.FreeMove);
+    const count = engine.boosterCounts[Tool.FreeMove];
+    send('down', 0, 2);
+    send('up', 0, 2);
+    expect(engine.selectedRange).toEqual({ start: 2, end: 3 });
+    send('down', 0, 1);
+    expect(engine.selectedRange).toEqual({ start: 1, end: 1 });
+    expect(engine.boosterCounts[Tool.FreeMove]).toBe(count);
+    send('up', 40);
+    expect(engine.slots[1].coins[6].tier).toBe(2);
+    expect(engine.boosterCounts[Tool.FreeMove]).toBe(count - 1);
+  });
+
+  it('requires a fresh tap to even offer a purchase and never pays from a board gesture', () => {
+    const { tap, send, engine, sync, actions } = setup();
+    engine.gold = 1000;
+    sync();
+    tap(5);
+    expect(engine.slots[6].state).toBe(SlotState.Purchaseable);
+    tap(0);
+    tap(6);
+    send('down', 0);
+    send('up', 240);
+    send('down', 240);
+    send('up', 200);
+    expect(actions.offerSlot).not.toHaveBeenCalled();
+    tap(6);
+    expect(actions.offerSlot).toHaveBeenCalledTimes(1);
+    expect(actions.offerSlot).toHaveBeenCalledWith(6);
+    expect(engine.gold).toBe(1000);
+    expect(engine.slots[6].state).toBe(SlotState.Purchaseable);
+  });
+
   it('moves only on matching release, with exactly one merge even when another finger taps', () => {
     const { send, engine, events, view } = setup();
     send('down', 0);
@@ -319,6 +371,21 @@ describe('Table gestures', () => {
 });
 
 describe('Tray buttons', () => {
+  it('targets the lifted hammer, not a different stack under the finger', () => {
+    const { send, engine, sync, view, layout, events } = phoneBoard();
+    engine.startCalendarLevel(14);
+    sync();
+    const r = layout.slotRects[6];
+    const x = r.x + r.w / 2;
+    const y = r.y + r.h * 0.8 + gripLift(layout);
+    expect(slotAt(layout, x, y)).toBe(1);
+    send('down', Tool.Hammer, 100);
+    send('move', x, y);
+    expect(view.dragTool).toHaveBeenLastCalledWith(Tool.Hammer, x, y, 6, true);
+    send('up', x, y);
+    expect(events.find(e => e.type === 'booster_used')).toMatchObject({ booster: Tool.Hammer, slotIndex: 6 });
+  });
+
   it.each([Tool.Hammer, Tool.Reverse])('drags stocked tool %i directly onto a valid stack', (tool) => {
     const { send, engine, sync, view, actions } = setup();
     engine.slots[0].coins[0].tier = 2;

@@ -151,6 +151,7 @@ function goalGeometry(g: GoalSeat) {
     stud(m, item.coinX, 0, 0.393, 0.022, Recess);
     if (i) m.slab(item.center - g.step * 0.5, 0, 0.018, 0.482, 0.008, 0.014, 0.016, 0.005, paint, Gold);
   }
+  if (g.checkpoint) m.slab(0.59, 0, 0.024, 0.55, 0.011, 0.014, 0.019, 0.008, paint, Gold);
   if (g.dial === 'time' || g.dial === 'moves') {
     if (g.dial === 'time') clock(m, -1.707);
     else footprints(m, -1.707);
@@ -302,7 +303,7 @@ export class Hardware {
   goals(g: GoalSeat, zoom: number) {
     const cx = this.L.W / 2,
       h = g.size * zoom;
-    const id = g.dial + g.items.length;
+    const id = g.dial + g.width;
     if (id !== this.geometryKey) {
       this.geometryKey = id;
       this.plaque.geometry.dispose();

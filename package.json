@@ -2,7 +2,7 @@
   "name": "pocket-sort",
   "version": "1.0.0",
   "private": true,
-  "description": "解压币需的 · 3D 珐琅硬币收纳游戏（Web 与微信小游戏）",
+  "description": "码了个币 · 3D 珐琅硬币收纳游戏（Web 与微信小游戏）",
   "type": "module",
   "scripts": {
     "dev": "vite",

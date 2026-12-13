@@ -195,7 +195,7 @@ export type GameEvent =
   | { type: 'board_change'; newBoardIndex: number; firstTier: number; lastTier: number }
   | { type: 'win_streak_reward'; rewardType: WinStreakRewardType; amount: number; tier?: number }
   | { type: 'booster_used'; booster: BoosterType; slotIndex?: number }
-  | { type: 'calendar_win'; levelIndex: number }
+  | { type: 'calendar_win'; levelIndex: number; firstClear: boolean; rewardGold: number }
   | { type: 'calendar_fail'; reason: 'time' | 'moves' }
   | { type: 'no_more_moves' }
   | { type: 'checkpoint_simplified'; simplifiedSlots: number[] };
@@ -238,6 +238,7 @@ export interface EngineSnapshot {
   canRefill: boolean;
   // Calendar single-level fields
   calendarIndex: number;
+  calendarRevived: boolean;
   calendarFailType: SingleLevelFailType;
   movesLeft: number;
   timeLeft: number;

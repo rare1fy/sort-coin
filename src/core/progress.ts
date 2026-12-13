@@ -2,6 +2,7 @@
 
 import { GAME_CONFIG } from './data/configData';
 import { CAMPAIGNS, SLOT_LAYOUT_PALETTE, type RawCampaignData, type RawStageEntry } from './data/stagesData';
+import { getBoardLastTier, getFirstOpenedTier } from './tierWindow';
 import {
   BOARD_SLOTS_COUNT,
   COINS_PER_SLOT_CAPACITY,
@@ -59,7 +60,7 @@ const opening: Opening[] = [
 
 // A new empty slot at selected milestones. Buying one early still
 // works and never takes an already opened slot away from a returning player.
-const freeAt = [1, 4, 8, 11, 13];
+const freeAt = [1, 4, 8, 11, 13, 14, 17, 20, 26];
 
 const LOOP_CYCLE_TIER_STEP = GAME_CONFIG.deal.tierWindow.boardStartTierShift; // 9
 
@@ -104,7 +105,7 @@ export function resolveStageData(campaignId: string, stageIndex: number): Resolv
   // The table records the threshold just passed, while the player sees the
   // goal ahead. A non-checkpoint entry tracks the next pair of merged coins.
   const previous = campaignId === 'full' ? opening[playerLevel - 2] : undefined;
-  if (plan) {
+  if (campaignId === 'full' && playerLevel <= 28) {
     for (let i = 0; i < freeAt.length; i++) {
       const free = playerLevel >= freeAt[i];
       slotsLayout[5 + i] = {
@@ -112,6 +113,15 @@ export function resolveStageData(campaignId: string, stageIndex: number): Resolv
         price: free ? 0 : 600,
         openAtPlayerLevel: free ? -1 : freeAt[i],
       };
+    }
+  } else if (campaignId === 'full') {
+    // Keep one sorting pocket beyond the current palette. At 9+ colours
+    // matching stacks used to occupy every free pocket for several levels.
+    const tier = raw.tgt[1] + tierShift;
+    const board = Math.ceil((tier - getBoardLastTier(0)) / LOOP_CYCLE_TIER_STEP);
+    const count = tier - getFirstOpenedTier(board, tier) + 2;
+    for (let i = 7; i < Math.min(count, BOARD_SLOTS_COUNT - 1); i++) {
+      slotsLayout[i] = { state: SlotState.Free, price: 0, openAtPlayerLevel: -1 };
     }
   }
 
@@ -136,6 +146,37 @@ export function resolveStageData(campaignId: string, stageIndex: number): Resolv
     slotTag: raw.slotTag,
     hardDeal: raw.hardDeal,
   };
+}
+
+// The first new-board checkpoint is one level after the board change. In
+// between, use the new board's purchase schedule, never the outgoing layout.
+// Look ahead to the actual free unlock so early purchases have an honest date
+// even when the current raw layout still marks the next slot as locked.
+export function boardSlotLayout(campaignId: string, stage: ResolvedStageData, boardIndex: number) {
+  const end = getBoardLastTier(boardIndex);
+  const prevEnd = boardIndex ? getBoardLastTier(boardIndex - 1) : 0;
+  const layout = stage.slotsLayout.map(def => ({ ...def }));
+  if (boardIndex && stage.targetCoinTier < prevEnd) {
+    for (let i = 7; i < layout.length; i++) {
+      layout[i] = { state: SlotState.Locked, price: 0, openAtPlayerLevel: -1 };
+    }
+  }
+  for (let i = stage.stageIndex + 1; ; i++) {
+    const future = resolveStageData(campaignId, i);
+    if (future.targetCoinTier > end) break;
+    if (future.targetCoinTier < prevEnd) continue;
+    for (let k = 0; k < layout.length; k++) {
+      const current = layout[k];
+      const next = future.slotsLayout[k];
+      if (current.state === SlotState.Opened || current.state === SlotState.Free ||
+          (current.openAtPlayerLevel > 0 && current.openAtPlayerLevel <= future.playerLevel)) continue;
+      if (next.state === SlotState.Free || next.state === SlotState.Opened) current.openAtPlayerLevel = future.playerLevel;
+      else if (next.openAtPlayerLevel > 0 && (current.openAtPlayerLevel < 1 || current.openAtPlayerLevel > next.openAtPlayerLevel)) {
+        current.openAtPlayerLevel = next.openAtPlayerLevel;
+      }
+    }
+  }
+  return layout;
 }
 
 /** Count `CoinType.Default` coins of exact `tier` across all slots. */
@@ -169,6 +210,7 @@ export function computeCurrentGoals(
   campaignId: string,
   stageIndex: number,
   slots: readonly SlotModel[],
+  boardIndex?: number,
 ): LevelGoalView[] {
   const MAX_LOOKAHEAD = 5;
   let cpStage: ResolvedStageData | null = null;
@@ -183,7 +225,10 @@ export function computeCurrentGoals(
     cpStage = resolveStageData(campaignId, stageIndex + 1);
   }
 
-  const lastCheckpointTier = cpStage.targetCoinTier;
+  // Show the board-finale coin until the table is exchanged. The following
+  // checkpoint is on a new board and cannot be collected on this one.
+  const lastCheckpointTier = boardIndex === undefined
+    ? cpStage.targetCoinTier : Math.min(cpStage.targetCoinTier, getBoardLastTier(boardIndex));
   const curStage = resolveStageData(campaignId, stageIndex);
   const currentStageTier = curStage.targetCoinTier;
 
@@ -258,8 +303,13 @@ export function getCurrentWinStreakReward(ws: WinStreakState): WinStreakRewardDe
 }
 
 export function advanceWinStreakRewardIndex(ws: WinStreakState): void {
-  ws.firstRewardTaken = true;
   ws.mergesCount = 0;
+  if (!ws.firstRewardTaken) {
+    // The tutorial rainbow isn't part of the regular reward rotation.
+    ws.firstRewardTaken = true;
+    ws.rewardIndex = 0;
+    return;
+  }
   const pools = GAME_CONFIG.winStreak.pools;
   const lvlIdx = Math.max(0, Math.min(pools.length - 1, Math.max(1, ws.level) - 1));
   const presets = pools[lvlIdx];
@@ -276,8 +326,10 @@ export function escalateWinStreakOnLevelUp(ws: WinStreakState): void {
     const presets = pools[pools.length - 1];
     ws.presetIndex = (ws.presetIndex + 1) % presets.length;
   }
-  ws.mergesCount = 0;
   ws.rewardIndex = 0;
+  // A level transition is still the same deal. Keep progress towards the
+  // next reward, allowing for a shorter threshold in the new pool.
+  ws.mergesCount = Math.min(ws.mergesCount, getCurrentWinStreakReward(ws).merges - 1);
 }
 
 export function resetWinStreak(ws: WinStreakState): void {

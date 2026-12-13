@@ -59,6 +59,7 @@ export function initPlatform(): Platform {
 
   let cssW = raw.canvasSize().w;
   let cssH = raw.canvasSize().h;
+  let scale = 1;
 
   const fitPortraitStage = () => {
     if (!HAS_DOM || typeof window === 'undefined' || !canvas.style) {
@@ -76,13 +77,15 @@ export function initPlatform(): Platform {
     canvas.style.transform = 'none';
     canvas.style.imageRendering = 'auto';
 
-    if (vw > vh * 0.64) {
-      const targetH = Math.max(480, Math.min(vh - 20, 920));
+    scale = 1;
+    if (vw > vh * 0.64 || vh < 568 || vw < 320) {
+      const targetH = Math.max(568, Math.min(vh - 20, 920));
       const targetW = Math.max(320, Math.min(vw - 24, Math.min(448, Math.round(targetH * 0.485))));
       cssW = targetW;
       cssH = targetH;
-      canvas.style.left = `${centered(vw - cssW)}px`;
-      canvas.style.top = `${centered(vh - cssH)}px`;
+      scale = Math.max(0.01, Math.min(1, (vw - 12) / cssW, (vh - 12) / cssH));
+      canvas.style.left = `${centered(vw - cssW * scale)}px`;
+      canvas.style.top = `${centered(vh - cssH * scale)}px`;
       canvas.style.borderRadius = '28px';
       canvas.style.boxShadow =
         '0 24px 72px rgba(7, 18, 15, 0.56), 0 0 0 3px rgba(214, 178, 108, 0.72), 0 0 0 6px rgba(24, 48, 42, 0.85)';
@@ -94,8 +97,8 @@ export function initPlatform(): Platform {
       canvas.style.borderRadius = '0';
       canvas.style.boxShadow = 'none';
     }
-    canvas.style.width = `${cssW}px`;
-    canvas.style.height = `${cssH}px`;
+    canvas.style.width = `${cssW * scale}px`;
+    canvas.style.height = `${cssH * scale}px`;
   };
 
   fitPortraitStage();
@@ -128,7 +131,7 @@ export function initPlatform(): Platform {
             /* cancelled before capture */
           }
         }
-        fn(ev.type, ev);
+        fn(ev.type, scale === 1 ? ev : { ...ev, x: ev.x / scale, y: ev.y / scale });
         return true;
       });
       if (HAS_DOM) {

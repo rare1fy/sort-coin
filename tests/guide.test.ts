@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PocketSortEngine } from '../src/core/engine';
-import { BoosterType as Tool, SlotState } from '../src/core/types';
-import { faceAnchor, guideCurve } from '../src/present/guide';
+import { BoosterType as Tool, CoinType, SlotState } from '../src/core/types';
+import { faceAnchor, guideCurve, openingLesson, stackLabel } from '../src/present/guide';
 import { hitsCoin, layoutFor, slotAt } from '../src/present/enamel/layout';
 import { quickRentIndex, rentLidIndex } from '../src/present/enamel/rack';
 
@@ -36,6 +36,43 @@ describe('Board hourglass', () => {
 });
 
 describe('Enamel guide', () => {
+  it('teaches merging, matching the next colour and dealing without assuming a drag direction', () => {
+    const game = new PocketSortEngine();
+    const lesson = () => openingLesson(game.getSnapshot());
+    expect(lesson()?.join('')).toContain('10 枚');
+    game.tapSlot(1);
+    const selected = game.getSnapshot();
+    expect(stackLabel(selected, game.slots[1], false)).toEqual({ text: '6 枚', source: true });
+    expect(stackLabel(selected, game.slots[0], true)?.text).toBe('合成');
+    expect(stackLabel(selected, game.slots[2], false)).toBeNull();
+    game.tapSlot(0);
+    expect(lesson()?.join('')).toContain('2 号币');
+    for (const slot of [0, 2, 3, 2, 4, 2]) game.tapSlot(slot);
+    expect(lesson()?.join('')).toContain('彩虹币');
+    const wild = game.slots.find(s => s.coins.some(c => c.type === CoinType.Rainbow))!;
+    game.tapSlot(wild.index);
+    game.tapSlot(2);
+    expect(lesson()?.join('')).toContain('发币');
+    game.deal();
+    expect(lesson()).toBeNull();
+  });
+
+  it('distinguishes a split from an immediate merge and does not give away covered colours', () => {
+    const game = new PocketSortEngine();
+    game.tapSlot(0);
+    const snap = game.getSnapshot();
+    const target = game.slots[1];
+    target.coins.push({ ...target.coins[0], tier: 2 });
+    expect(stackLabel(snap, target, true)?.text).toBe('+3');
+    target.coins[6].tier = 1;
+    expect(stackLabel(snap, target, true)?.text).toBe('合成');
+    expect(stackLabel(snap, target, false)).toBeNull();
+    target.coins[0].type = CoinType.Hidden;
+    expect(stackLabel(snap, target, true)?.text).toBe('+3');
+    game.startCalendarLevel(1);
+    expect(openingLesson(game.getSnapshot())).toBeNull();
+  });
+
   it.each([[320, 568], [390, 844], [412, 740], [768, 1024]])(
     'anchors the arc to both raised faces without hiding the numbers at %d × %d', (width, height) => {
       const l = layoutFor(width, height, { top: 36, bottom: 17, left: 0, right: 0 });

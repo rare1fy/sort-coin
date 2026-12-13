@@ -1,12 +1,12 @@
 import { boosterBlock, validBoosterTarget, validMoveSpace } from './core/boosters';
 import type { PocketSortEngine } from './core/engine';
-import { isCoinAllowedInSlot, isSlotActive } from './core/hintAndStuck';
+import { isCoinAllowedInSlot, isSlotActive } from './core/slotRules';
 import {
   BoosterType,
   COINS_PER_SLOT_CAPACITY,
   type CoinRange,
   type EngineSnapshot,
-  type SlotState,
+  SlotState,
 } from './core/types';
 import type { HitRegion2D, TableView } from './present/view2d';
 
@@ -57,6 +57,7 @@ interface InputActions {
   playing(): boolean;
   sync(): void;
   button(hit: HitRegion2D): void;
+  offerSlot(index: number): void;
   toolReady(type: BoosterType): boolean;
   useTool(type: BoosterType): void;
   pressDeal(): void;
@@ -115,7 +116,9 @@ export class TableControls {
       }
       if (!this.dragging) this.view.clearPress();
       this.dragging = true;
-      const over = this.view.hitTest(p.x, p.y) ? null : this.view.pickBoard(p.x, p.y, snap, tool ? 'slot' : 'drop');
+      // Both the tool head and the leading coin are lifted above the finger.
+      // Aim from the visible object, including when crossing into another row.
+      const over = this.view.hitTest(p.x, p.y) ? null : this.view.pickBoard(p.x, p.y, snap, 'drop');
       const hover = over?.kind === 'slot' ? over.slotIndex : -1;
       let valid: boolean;
       if (tool) {
@@ -185,7 +188,9 @@ export class TableControls {
     } else if (press.kind === 'blank' || (snap.selectedSlot !== null && !isSlotActive(snap.slots[press.index]))) {
       if (snap.selectedSlot !== null) this.tap(snap.selectedSlot);
     } else if (press.quick) this.actions.useTool(BoosterType.RentSlot);
-    else this.tap(press.index, press.coin);
+    else if (press.state === SlotState.Purchaseable && snap.activeBooster === BoosterType.None) {
+      this.actions.offerSlot(press.index);
+    } else this.tap(press.index, press.coin);
   }
 
   private begin(p: Point): Press | null {
@@ -217,16 +222,23 @@ export class TableControls {
     }
     const index = pick.slotIndex;
     const slot = snap.slots[index];
-    if (
-      (snap.activeBooster === BoosterType.None || snap.activeBooster === BoosterType.FreeMove) &&
-      isSlotActive(slot) &&
-      slot.coins.length &&
-      (snap.selectedSlot === null || snap.selectedSlot === index)
-    ) {
-      const fresh = snap.selectedSlot === null;
-      if (fresh) this.tap(index, pick.coinIdx);
-      const range = this.actions.snapshot().selectedRange;
-      return range ? { kind: 'coins', index, range, fresh } : null;
+    const selected = snap.selectedSlot;
+    const free = snap.activeBooster === BoosterType.FreeMove;
+    if ((snap.activeBooster === BoosterType.None || free) && isSlotActive(slot) && slot.coins.length) {
+      // An incompatible colour can't be a destination. Pick it up immediately
+      // so a new drag can start without an error, extra tap, or spent turn.
+      // With Free Move, only retarget a different group in the same well.
+      const change = free
+        ? selected === index && pick.coinIdx !== undefined && snap.selectedRange !== null &&
+          (pick.coinIdx < snap.selectedRange.start || pick.coinIdx > snap.selectedRange.end)
+        : selected !== null && selected !== index && !dropCapacity(this.engine, snap, index);
+      if (selected === null || selected === index || change) {
+        const fresh = selected === null || change;
+        if (change && selected !== null) this.engine.tapSlot(selected);
+        if (fresh) this.tap(index, pick.coinIdx);
+        const range = this.actions.snapshot().selectedRange;
+        return range ? { kind: 'coins', index, range, fresh } : null;
+      }
     }
     return { kind: 'slot', index, state: slot.state, coin: pick.coinIdx, quick: pick.isQuickRent };
   }

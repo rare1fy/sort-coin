@@ -1,14 +1,17 @@
 import { CALENDAR_LEVELS } from '../core/data/calendarLevels';
 import { CAMPAIGNS } from '../core/data/stagesData';
-import { GameMode } from '../core/types';
+import { GameMode, SingleLevelFailType, WinStreakRewardType, type EngineSnapshot } from '../core/types';
+import { getCurrentWinStreakReward } from '../core/progress';
+import { CALENDAR_GOLD, nextStamp, PAGE_SIZE, remainingLabel } from '../core/journal';
+import { toolNames } from './enamel/rack';
 import { HAS_DOM } from '../platform';
-import { giltText } from './enamel/coins';
+import { colorOf, giltText } from './enamel/coins';
 import type { EnamelHud } from './enamel/hud';
 import { button, cabinet, crest, stud, trimHeld } from './enamel/trim';
 import { menuBounds } from './enamel/layout';
 import type { LayoutMetrics, Render2DState } from './view2d';
 
-export type DrawerTab = 'settings' | 'calendar' | 'campaign' | 'retry' | 'help';
+export type DrawerTab = 'settings' | 'calendar' | 'day' | 'campaign' | 'retry' | 'help' | 'tools' | 'obstacles' | 'journal' | 'slot';
 export const GM =
   HAS_DOM && typeof location !== 'undefined' && new URLSearchParams(location.search).get('gm') === '1';
 export const calendarsPerPage = 20;
@@ -20,7 +23,8 @@ type Context = CanvasRenderingContext2D;
 type MenuState = Pick<
   Render2DState,
   'showTitle' | 'drawerOpen' | 'calendarPage' | 'completedCalendars' | 'pausedDays' | 'muted' | 'vibration'
-> & { snap: Pick<Render2DState['snap'], 'mode' | 'campaignId'> };
+  | 'journal' | 'journalPage' | 'journalReceipt' | 'day' | 'slotOffer' | 'saveNotice'
+> & { snap: EngineSnapshot };
 
 function dot(c: Context, x: number, y: number, r: number, fill: string | CanvasGradient) {
   c.beginPath();
@@ -84,9 +88,9 @@ function wordmark(p: Paint, cx: number, cy: number, size: number) {
   light.addColorStop(0, '#fffef5');
   light.addColorStop(0.54, '#ffefba');
   light.addColorStop(1, '#ffbd3e');
-  const name = '解压币需的';
+  const name = '码了个币';
   for (let i = 0; i < name.length; i++) {
-    const t = i - 2;
+    const t = i - (name.length - 1) / 2;
     c.save();
     c.translate(t * 1.06 * size, 0.024 * t * t * size);
     c.rotate(0.041 * t);
@@ -105,9 +109,9 @@ function wordmark(p: Paint, cx: number, cy: number, size: number) {
   }
   c.scale(size, size);
   for (const side of [-1, 1]) {
-    p.sparkle(side * 2.99, 0.08, 0.19);
-    p.sparkle(side * 3.21, -0.15, 0.07);
-    dot(c, side * 2.86, 0.33, 0.037, ivory);
+    p.sparkle(side * 2.41, 0.08, 0.18);
+    p.sparkle(side * 2.64, -0.15, 0.07);
+    dot(c, side * 2.29, 0.33, 0.037, ivory);
   }
   c.restore();
 }
@@ -117,16 +121,19 @@ export function drawLobby(p: Paint, L: LayoutMetrics, st: Render2DState, after: 
   const cx = W / 2,
     room = L.trayY - after;
   const showTip = room >= 64;
-  const size = Math.min(W * 0.119, room * (showTip ? 0.47 : 0.62));
+  const size = Math.min(W * 0.145, room * (showTip ? 0.49 : 0.66));
   wordmark(p, cx, after + room * (showTip ? 0.36 : 0.465), size);
-  if (showTip)
-    p.text('集齐 10 枚同色硬币，合成升级', cx, after + room * 0.806, Math.min(16, W * 0.04, room * 0.18), ivory);
+  const goal = st.snap.goals[0];
+  const tip = st.saveNotice || (goal && st.snap.playerLevel > 1
+    ? '本关还需  ' + goal.remaining + ' 枚 ' + goal.coinTier + ' 号币'
+    : '集齐 10 枚同色硬币，合成升级');
+  if (showTip) p.text(tip, cx, after + room * 0.81, Math.min(16, W * 0.04, room * 0.19), ivory, W * 0.88);
   if (on) p.hit('title_start_main', dealCx - dealW * 0.54, dealCy - dealH * 0.58, dealW * 1.08, dealH * 1.16);
   const h = Math.min(54, s * 0.82),
     y = dockY + (s - h) * 0.5;
-  const w = Math.min(GM ? W * 0.53 : W * 0.615, h * 5.3);
-  const other = Math.min(W * 0.34, h * 3.2);
-  const x = cx - w / 2 - (GM ? (other + 12) / 2 : 0);
+  const w = Math.min(W * 0.54, h * 4.5);
+  const other = Math.min(W * 0.335, h * 2.93);
+  const x = cx - (w + other + 12) / 2;
   // A tear-off calendar mounted on a lacquered key with an inset day counter.
   const c = p.c;
   button(c, x, y, w, h, 'jade');
@@ -135,7 +142,7 @@ export function drawLobby(p: Paint, L: LayoutMetrics, st: Render2DState, after: 
   c.rotate(-0.15);
   calendarIcon(c, 0, 0, Math.min(h * 0.84, w * 0.204));
   c.restore();
-  giltText(c, '日历挑战', x + w * 0.432, y + h * 0.506, h * 0.386, p.font, w * 0.4);
+  giltText(c, st.pausedDays.size ? '继续日历' : '日历挑战', x + w * 0.432, y + h * 0.506, h * 0.386, p.font, w * 0.4);
   const progress = st.completedCalendars.size + '/' + CALENDAR_LEVELS.length;
   c.save();
   c.translate(x + w * 0.8, y + h * 0.497);
@@ -158,7 +165,45 @@ export function drawLobby(p: Paint, L: LayoutMetrics, st: Render2DState, after: 
   if (GM) {
     p.choice(x + w + 12, y, other, h, '调试选关', true);
     if (on) p.hit('open_drawer_camp', x + w + 12, y, other, h);
+  } else {
+    const bx = x + w + 12, cy = y + h / 2;
+    button(c, bx, y, other, h, 'ivory');
+    const r = Math.min(h * 0.23, other * 0.1);
+    medal(p, bx + other * 0.204, cy, r, st.journal.highest, true);
+    p.text('藏币册', bx + other * 0.605, cy, h * 0.39, ink, other * 0.54);
+    if (nextStamp(st.journal).ready) {
+      dot(c, bx + other - 7, y + 6, 10, gold);
+      dot(c, bx + other - 7, y + 6, 8.5, '#ce2711');
+      p.text('!', bx + other - 7, y + 6, 14, ivory);
+    }
+    if (on) p.hit('open_journal', bx, y, other, h);
   }
+}
+
+// Engraved sockets turn into enamel medallions as their numbers are minted.
+function medal(p: Paint, x: number, y: number, r: number, tier: number, minted: boolean) {
+  const c = p.c;
+  c.save();
+  c.translate(x, y);
+  dot(c, 0, 2, r + 1, minted ? '#542409' : '#548474');
+  dot(c, 0, 0, r + 1, '#031b1b');
+  if (minted) {
+    const rim = c.createLinearGradient(0, -r, r * 0.45, r);
+    ['#ffdf75','#fff7cc','#be7119','#ffdf73','#a74f09'].forEach((t, i) => rim.addColorStop(i / 4, t));
+    dot(c, 0, 0, r, rim);
+    const surface = c.createLinearGradient(0, -r, 0, r);
+    surface.addColorStop(0, '#ffffef');
+    surface.addColorStop(0.42, colorOf(tier));
+    surface.addColorStop(0.67, colorOf(tier));
+    surface.addColorStop(1, '#341003');
+    dot(c, 0, 0, r * 0.86, surface);
+    giltText(c, String(tier), 0, 0, r * 1.04, p.font, r * 1.48);
+    p.sparkle(-r * 0.63, -r * 0.55, r * 0.18);
+  } else {
+    dot(c, 0, 1, r * 0.88, '#083732');
+    p.text(String(tier), 0, 1, r * 0.77, '#8db4a6', r * 1.45);
+  }
+  c.restore();
 }
 
 // The switches and paper leaves only invalidate the HUD during their short travel.
@@ -413,16 +458,20 @@ export function menuTab(tab: DrawerTab, lobby: boolean, debug: boolean): DrawerT
 
 export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: number, requested: DrawerTab, motion?: MenuMotion) {
   const tab = menuTab(requested, st.showTitle, GM);
-  const help = tab === 'help';
+  const help = tab === 'help' || tab === 'tools' || tab === 'obstacles';
   const calendar = tab === 'calendar',
     debug = tab === 'campaign',
-    retry = tab === 'retry';
+    retry = tab === 'retry',
+    day = tab === 'day',
+    journal = tab === 'journal',
+    slot = tab === 'slot';
   const c = p.c;
-  const height = help ? 416 : calendar ? 470 : debug ? 456 : retry ? 274 : st.showTitle ? 282 : 346;
+  const height = help ? 464 : calendar ? 470 : debug ? 456 : retry ? 274 : day ? 358 :
+    journal ? 450 : slot ? 302 : st.showTitle ? 350 : 414;
   const bounds = menuBounds(L, height);
   const { x, w } = bounds;
   // Only the date grid and instructions have flexible row spacing.
-  const h = help || calendar ? Math.max(bounds.h, height * 0.88) : height;
+  const h = calendar ? Math.max(bounds.h, height * 0.88) : height;
   const cx = L.W / 2,
     cy = bounds.y + bounds.h / 2,
     y = cy - h / 2;
@@ -441,7 +490,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   c.translate(-cx, -cy);
   hit('drawer_noop', x, y, w, h);
   cabinet(c, x, y, w, h, true);
-  const title = help
+  const title = day ? '日历 ' + st.day : journal ? '藏币册' : slot ? '提前开槽' : help
     ? '玩法说明'
     : calendar
       ? '日历挑战'
@@ -471,63 +520,159 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   hit('close_drawer', closeX - 22, y + 11, 44, 44);
   const left = x + 23,
     width = w - 46;
-  if (tab === 'settings') {
-    stud(c, x + 33, y + 33, 16, 'ivory');
-    p.text('?', x + 33, y + 34, 21, ink);
-    hit('drawer_tab', x + 11, y + 11, 44, 44, 'help');
-  }
-  if (help) {
-    const daily = st.snap.mode === GameMode.CalendarSingle;
-    // Show a concrete merge with three enamel tokens in the same colours as the table.
-    const cy = y + 99,
-      r = Math.min(21, width * 0.09);
-    const token = (tx: number, count: number) => {
-      const tier = count > 1 ? 1 : 2;
-      const enamel = c.createLinearGradient(tx, cy - r, tx, cy + r);
-      enamel.addColorStop(0, tier === 1 ? '#ffac81' : '#8cdfff');
-      enamel.addColorStop(0.32, tier === 1 ? '#fe4932' : '#168eff');
-      enamel.addColorStop(1, tier === 1 ? '#9a0908' : '#003991');
-      for (let j = count - 1; j >= 0; j--) {
-        const ty = cy - j * 3;
-        dot(c, tx, ty + 2, r + 1, '#70431c');
-        dot(c, tx, ty, r + 1, '#ffda85');
-        dot(c, tx, ty, r - 0.5, enamel);
-      }
-      giltText(c, String(tier), tx, cy, 23, p.font, 32);
-      p.sparkle(tx - r * 0.64, cy - r * 0.56, r * 0.19);
-    };
-    const step = width * 0.355;
-    token(cx - step, 4);
-    token(cx, 6);
-    if (!daily) token(cx + step, 1);
-    p.text('+', cx - step * 0.5, cy, 20, gold);
-    p.text('=', cx + step * 0.5, cy, 20, gold);
-    p.text('4 枚', cx - step, cy + 38, 14, ivory);
-    p.text('6 枚', cx, cy + 38, 14, ivory);
-    p.text(daily ? '收齐' : '合成', cx + step, cy + 38, 14, ivory);
-    if (daily) {
-      // Collected calendar stacks leave the table rather than creating higher tiers.
-      stud(c, cx + step, cy, r, 'jade');
-      c.strokeStyle = '#a3ffcf';
-      c.lineWidth = 4;
-      c.beginPath();
-      c.moveTo(cx + step - 9, cy);
-      c.lineTo(cx + step - 3, cy + 6);
-      c.lineTo(cx + step + 9, cy - 7);
-      c.stroke();
+  if (journal) {
+    const book = st.journal;
+    const page = st.journalPage;
+    const start = page * PAGE_SIZE;
+    const last = Math.floor(book.highest / PAGE_SIZE);
+    const stamp = nextStamp(book);
+    p.text('已收集 ' + book.highest + ' 种硬币', cx, y + 80, 18, gold);
+    const cell = width / 5;
+    for (let i = 0; i < PAGE_SIZE; i++) {
+      const tier = start + i + 1;
+      medal(p, left + (i % 5 + 0.5) * cell, y + 125 + 56 * Math.floor(i / 5), Math.min(23, cell * 0.408),
+        tier, tier <= book.highest);
     }
-    const rows = [
-      ['移动', '拖到同色币或空槽，也可以分两次点选'],
-      daily ? ['收集', '凑齐 10 枚，清空所有硬币即可过关'] : ['目标', '同色凑齐 10 枚合成，收集顶部目标币'],
-      daily ? ['挑战', '留意剩余步数或时间，点撤销可回退'] : ['发币', '找不到同色时可以发币，连胜会中断'],
-      ['道具', daily ? '锤子收齐最前方硬币的所有同色币' : '锤子可清空一槽，反转可调换前后顺序'],
-    ];
-    const gap = (h - 232) / 4;
-    rows.forEach(([name, desc], i) => {
-      const py = y + 155 + gap * (i + 0.5);
-      p.text(name, left + 16, py, 14, gold);
-      p.text(desc, cx + 20, py, 14, ivory, width - 46);
+    const py = y + 292;
+    p.text((start + 1) + ' – ' + (start + PAGE_SIZE) + ' 号', cx, py, 15, ivory, width - 152);
+    for (const d of [-1, 1]) {
+      if (page + d < 0 || page + d > last) continue;
+      const bx = d < 0 ? left : left + width - 72;
+      p.choice(bx, py - 16, 72, 32, d < 0 ? '上一页' : '下一页', false);
+      hit('journal_page', bx, py - 21, 72, 42, page + d);
+    }
+    c.fillStyle = '#c3985c';
+    c.fillRect(left, y + 320, width, 1);
+    const prize = toolNames[stamp.tool] + ' ×1';
+    p.text(st.journalReceipt || (stamp.ready ? '集齐 ' + stamp.target + ' 种硬币' : '合出 ' + stamp.target + ' 号币可领 ' + prize),
+      cx, y + 347, 16, gold, width);
+    primary(p, left, y + h - 78, width, 50, stamp.ready ? '领取' + prize : st.showTitle ? '去合成' : '继续游戏');
+    hit(stamp.ready ? 'collect_stamp' : st.showTitle ? 'title_start_main' : 'close_drawer',
+      left, y + h - 78, width, 50, stamp.ready ? stamp.target : undefined);
+  } else if (slot && st.slotOffer) {
+    const { index, price } = st.slotOffer;
+    const freeAt = st.snap.slots[index].openAtPlayerLevel;
+    const enough = st.snap.gold >= price;
+    p.text('开启新币槽 · ' + price + ' 金币', cx, y + 90, 21, ivory, width);
+    p.text(freeAt > st.snap.playerLevel ? '也可等到第 ' + freeAt + ' 关免费开启' : '换到下一个币盘时重新解锁', cx, y + 122, 16, gold, width);
+    p.text('本币盘有效，重试保留', cx, y + 149, 15, ivory);
+    p.text(enough ? '余额  ' + st.snap.gold + '  →  ' + (st.snap.gold - price) : '还差 ' + (price - st.snap.gold) + ' 金币，通关可获得',
+      cx, y + 184, 16, gold, width);
+    const half = (width - 12) / 2;
+    p.choice(left, y + 222, enough ? half : width, 50, enough ? '暂不开启' : '知道了', false);
+    hit('close_drawer', left, y + 222, enough ? half : width, 50);
+    if (enough) {
+      p.choice(cx + 6, y + 222, half, 50, '确认开启', true);
+      hit('buy_slot', cx + 6, y + 222, half, 50, index);
+    }
+  } else if (day) {
+    const level = CALENDAR_LEVELS[st.day - 1];
+    const run = st.pausedDays.get(st.day);
+    const timed = level.failType === SingleLevelFailType.Time;
+    const best = st.journal.best[st.day];
+    const done = st.completedCalendars.has(st.day);
+    const limit = remainingLabel(st.day, timed ? level.timeLeft : level.movesLeft);
+    const leftInRun = run && remainingLabel(st.day, timed ? Math.ceil(run.seconds) : run.moves);
+    const sets = level.board.slots.flat().reduce((sum, pack) => sum + pack[3], 0) / 10;
+    p.text((timed ? '限时  ' : '限步  ') + limit + '    ·    收齐 ' + sets + ' 组', cx, y + 88, 20, ivory, width);
+    p.text('同色凑满 10 枚收走，清空全部硬币', cx, y + 120, 15, ivory, width);
+    p.text(run ? '上次剩余 ' + leftInRun + (run.revived ? ' · 已续关' : '') :
+      timed ? '开始操作后计时，每局可免费续关一次' : '移动一次算一步，每局可免费续关一次', cx, y + 150, 15, gold, width);
+    p.text(!done ? '首次通关奖励  +' + CALENDAR_GOLD + ' 金币' :
+      best !== undefined ? '个人最佳   剩余 ' + remainingLabel(st.day, best) : '已通关 · 不续关可留下个人纪录',
+      cx, y + 193, 17, '#aaffcf', width);
+    primary(p, left, y + 224, width, 50, run ? '继续挑战' : done ? '再玩一次' : '开始挑战');
+    hit('enter_day', left, y + 224, width, 50, st.day);
+    p.choice(left, y + 286, width, 44, '返回日历', false);
+    hit('back_calendar', left, y + 286, width, 44);
+  } else if (help) {
+    const daily = st.snap.mode === GameMode.CalendarSingle;
+    const topics = [['help','玩法'], ['tools','道具'], ['obstacles','机关']];
+    const cell = (width - 16) / 3;
+    topics.forEach(([key, title], i) => {
+      const tx = left + (cell + 8) * i;
+      p.choice(tx, y + 68, cell, 37, title, tab === key);
+      hit('help_topic', tx, y + 65, cell, 43, key);
     });
+    if (tab === 'help') {
+      c.save();
+      c.translate(0, 49);
+      // Show a concrete merge with three enamel tokens in the same colours as the table.
+      const cy = y + 99,
+        r = Math.min(21, width * 0.09);
+      const token = (tx: number, count: number) => {
+        const tier = count > 1 ? 1 : 2;
+        const enamel = c.createLinearGradient(tx, cy - r, tx, cy + r);
+        enamel.addColorStop(0, tier === 1 ? '#ffac81' : '#8cdfff');
+        enamel.addColorStop(0.32, tier === 1 ? '#fe4932' : '#168eff');
+        enamel.addColorStop(1, tier === 1 ? '#9a0908' : '#003991');
+        for (let j = count - 1; j >= 0; j--) {
+          const ty = cy - j * 3;
+          dot(c, tx, ty + 2, r + 1, '#70431c');
+          dot(c, tx, ty, r + 1, '#ffda85');
+          dot(c, tx, ty, r - 0.5, enamel);
+        }
+        giltText(c, String(tier), tx, cy, 23, p.font, 32);
+        p.sparkle(tx - r * 0.64, cy - r * 0.56, r * 0.19);
+      };
+      const step = width * 0.355;
+      token(cx - step, 4);
+      token(cx, 6);
+      if (!daily) token(cx + step, 1);
+      p.text('+', cx - step * 0.5, cy, 20, gold);
+      p.text('=', cx + step * 0.5, cy, 20, gold);
+      p.text('4 枚', cx - step, cy + 38, 14, ivory);
+      p.text('6 枚', cx, cy + 38, 14, ivory);
+      p.text(daily ? '收齐' : '合成', cx + step, cy + 38, 14, ivory);
+      if (daily) {
+        // Collected calendar stacks leave the table rather than creating higher tiers.
+        stud(c, cx + step, cy, r, 'jade');
+        c.strokeStyle = '#a3ffcf';
+        c.lineWidth = 4;
+        c.beginPath();
+        c.moveTo(cx + step - 9, cy);
+        c.lineTo(cx + step - 3, cy + 6);
+        c.lineTo(cx + step + 9, cy - 7);
+        c.stroke();
+      }
+      const rows = [
+        ['移动', '拖到同号币或空槽，也可依次点选两槽'],
+        daily ? ['收集', '凑齐 10 枚，清空所有硬币即可过关'] : ['目标', '同色凑齐 10 枚合成，收集顶部目标币'],
+        daily ? ['挑战', '续关仍有首通奖励，但不计个人纪录'] : ['发币', '连续合成可获奖励，发币会中断连胜'],
+        daily ? ['暂停', '点齿轮暂停，回首页会保留当前盘面'] : ['收藏', '每集齐 3 种硬币，可在藏币册领道具'],
+      ];
+      const gap = (h - 281) / 4;
+      rows.forEach(([name, desc], i) => {
+        const py = y + 155 + gap * (i + 0.5);
+        p.text(name, left + 16, py, 14, gold);
+        p.text(desc, cx + 20, py, 14, ivory, width - 46);
+      });
+      c.restore();
+    } else {
+      const details = tab === 'tools' ? [
+        ['锤碎', '主线清空一槽，日历收齐最前方同号币'],
+        ['洗牌', '重新整理盘面，为合成腾出空间'],
+        ['自由移', '选一组可见币，移到有空位的槽里'],
+        ['反转', '把同槽前排可见的硬币前后对调'],
+        ['租槽', '主线借槽 60 秒，到期清空后关闭'],
+        ['撤销', '日历退回上一步，时间和道具不返还'],
+      ] : [
+        ['彩虹', '移到普通币上，变成相同的号码'],
+        ['问号', '移走前面的硬币，露出隐藏的号码'],
+        ['绳结', '整组移动，凑齐同号硬币一起合成'],
+        ['冰块', '在其他槽合成，按次数融冰或开箱'],
+        ['帘幕', '合出帘上标明的硬币，次数够就打开'],
+        ['牢笼', '让配对的钥匙露在最前面就能开锁'],
+        ['其他', '同组拼图放一起，合成可逐段清除木桩'],
+        ['限号', '有标记的槽只放指定号码或彩虹币'],
+      ];
+      const gap = (h - 197) / details.length;
+      details.forEach(([name, desc], i) => {
+        const cy = y + 119 + gap * (i + 0.5);
+        p.text(name, left + 22, cy, 15, gold, 46);
+        p.text(desc, cx + 26, cy, 14.2, ivory, width - 54);
+      });
+    }
     primary(p, left, y + h - 66, width, 44, '知道了');
     hit('drawer_tab', left, y + h - 66, width, 44, 'settings');
   } else if (calendar) {
@@ -595,7 +740,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     p.choice(left, y + 210, width, 42, '取消', false);
     hit('drawer_tab', left, y + 210, width, 42, 'settings');
   } else {
-    const row = (h - (st.showTitle ? 164 : 228)) / 2;
+    const row = 52;
     for (let i = 0; i < 2; i++) {
       const mid = y + 69 + row * (i + 0.5);
       symbol(c, left + 28, mid, !!i);
@@ -612,10 +757,22 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
       hit(i ? 'btn_vibe' : 'btn_mute', left, mid - row / 2, width, row);
     }
     const mainY = y + h - (st.showTitle ? 78 : 143);
+    const half = (width - 12) / 2;
+    const stamp = nextStamp(st.journal);
+    p.choice(left, y + 180, half, 42, '玩法说明', false);
+    hit('drawer_tab', left, y + 180, half, 42, 'help');
+    p.choice(cx + 6, y + 180, half, 42, stamp.ready ? '藏币册 · 领奖' : '藏币册', stamp.ready);
+    hit('open_journal', cx + 6, y + 180, half, 42);
+    const streak = st.snap.winStreak;
+    const prize = getCurrentWinStreakReward(streak);
+    const name = prize.type === WinStreakRewardType.RainbowCoin ? '彩虹币' :
+      prize.type === WinStreakRewardType.HighTierCoin ? '高阶币' : '连胜奖励';
+    const info = st.showTitle ? '进度自动保存在本机' : st.snap.mode === GameMode.CalendarSingle ?
+      '可以随时回到日历继续挑战' : '发币前再合成 ' + (prize.merges - streak.mergesCount) + ' 次可获' + name;
+    p.text(st.saveNotice || info, cx, y + 248, 14, gold, width);
     primary(p, left, mainY, width, 50, st.showTitle ? '完成' : '继续游戏', !st.showTitle);
     hit('close_drawer', left, mainY, width, 50);
     if (!st.showTitle) {
-      const half = (width - 12) / 2;
       secondary(p, left, mainY + 64, half, true);
       hit('go_lobby', left, mainY + 64, half, 48);
       secondary(p, left + half + 12, mainY + 64, half, false);

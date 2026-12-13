@@ -1,13 +1,15 @@
-// Exact `CheckpointSimplifierLogic` (Losses >= 4 at a checkpoint) verified verbatim from `libil2cpp.so`.
+// Successive relief passes for players retrying a crowded checkpoint.
 
 import { GAME_CONFIG } from './data/configData';
 import {
   CoinType,
   CoverType,
   FeatureType,
+  type CoinEntity,
   type SlotModel,
 } from './types';
 import { getBoardFullness } from './hintAndStuck';
+import { isCoinCovered } from './slotRules';
 
 const CFG = GAME_CONFIG.checkpointSimplifier;
 
@@ -30,31 +32,27 @@ export function cloneSlots(slots: readonly SlotModel[]): SlotModel[] {
   }));
 }
 
-interface ProtectedRange {
-  start: number;
-  end: number; // exclusive
-}
-
-function buildProtectedRanges(slots: readonly SlotModel[]): Map<number, ProtectedRange[]> {
-  const map = new Map<number, ProtectedRange[]>();
-  for (const s of slots) {
-    if (s.covers.length === 0) continue;
-    const ranges: ProtectedRange[] = [];
-    for (const cv of s.covers) {
-      const clampedStart = Math.min(cv.startIndex, Math.max(0, s.coins.length - cv.coinsCount));
-      ranges.push({ start: clampedStart, end: clampedStart + cv.coinsCount });
-    }
-    map.set(s.index, ranges);
+// Removing a coin below a cover moves the whole cover one seat. Keep its
+// original membership even when more than one removal pass runs in a turn.
+export function removeSlotCoins(slot: SlotModel, remove: (coin: CoinEntity, index: number) => boolean): number {
+  const removedBefore = [0];
+  const kept = slot.coins.filter((coin, index) => {
+    const drop = remove(coin, index);
+    removedBefore.push(removedBefore[index] + Number(drop));
+    return !drop;
+  });
+  const removed = slot.coins.length - kept.length;
+  if (removed) {
+    slot.coins = kept;
+    slot.covers = slot.covers.filter(cover => {
+      const start = cover.startIndex;
+      const end = start + cover.coinsCount;
+      cover.startIndex -= removedBefore[start];
+      cover.coinsCount -= removedBefore[end] - removedBefore[start];
+      return cover.coinsCount > 0;
+    });
   }
-  return map;
-}
-
-function isProtectedCoin(ranges: readonly ProtectedRange[] | undefined, idx: number): boolean {
-  if (!ranges) return false;
-  for (const r of ranges) {
-    if (idx >= r.start && idx < r.end) return true;
-  }
-  return false;
+  return removed;
 }
 
 /** Deterministic PRNG matching .NET `new System.Random(0)` for mechanic removal selection */
@@ -98,7 +96,7 @@ export function trySimplifyCheckpointBoard(
       const top = keySlot?.coins[keySlot.coins.length - 1];
       if (top && top.type === CoinType.CageKey && top.groupId === cv.id) {
         s.covers.splice(ci, 1);
-        keySlot.coins = keySlot.coins.filter((c) => !(c.type === CoinType.CageKey && c.groupId === cv.id));
+        removeSlotCoins(keySlot, c => c.type === CoinType.CageKey && c.groupId === cv.id);
         changedSlots.add(s.index);
         changedSlots.add(keySlot.index);
         exposedCagesRemoved++;
@@ -107,14 +105,11 @@ export function trySimplifyCheckpointBoard(
   }
 
   // Step 4 & 5: Build protected ranges and execute 1 coin-removal pass across [lowestTier .. highestTier]
-  const protectedRanges = buildProtectedRanges(copy);
-
   const countRemovableInTier = (tier: number): number => {
     let n = 0;
     for (const s of copy) {
-      const pr = protectedRanges.get(s.index);
       for (let i = 0; i < s.coins.length; i++) {
-        if (s.coins[i].type === CoinType.Default && s.coins[i].tier === tier && !isProtectedCoin(pr, i)) {
+        if (s.coins[i].type === CoinType.Default && s.coins[i].tier === tier && !isCoinCovered(s, i)) {
           n++;
         }
       }
@@ -126,18 +121,14 @@ export function trySimplifyCheckpointBoard(
     let removed = 0;
     for (const s of copy) {
       if (removed >= maxToRemove) break;
-      const pr = protectedRanges.get(s.index);
-      const keep: typeof s.coins = [];
-      for (let i = 0; i < s.coins.length; i++) {
-        const c = s.coins[i];
-        if (removed < maxToRemove && c.type === CoinType.Default && c.tier === tier && !isProtectedCoin(pr, i)) {
+      removeSlotCoins(s, (c, i) => {
+        if (removed < maxToRemove && c.type === CoinType.Default && c.tier === tier && !isCoinCovered(s, i)) {
           removed++;
           changedSlots.add(s.index);
-        } else {
-          keep.push(c);
+          return true;
         }
-      }
-      s.coins = keep;
+        return false;
+      });
     }
     return removed;
   };
@@ -156,27 +147,12 @@ export function trySimplifyCheckpointBoard(
     if (coinsRemoved >= CFG.minCoinsPerPass) break;
   }
 
-  // Step 6: Resolve exposed Hidden coins (no Default coin above them in slot)
-  for (const s of copy) {
-    let seenDefaultAbove = false;
-    for (let i = s.coins.length - 1; i >= 0; i--) {
-      if (s.coins[i].type === CoinType.Default) {
-        seenDefaultAbove = true;
-      } else if (s.coins[i].type === CoinType.Hidden && !seenDefaultAbove) {
-        s.coins[i].type = CoinType.Default;
-        changedSlots.add(s.index);
-      }
-    }
-  }
-
   // Step 7: Optional mechanic removal (at most once per checkpoint)
-  const rebuiltProt = buildProtectedRanges(copy);
   let hasRemovableLeft = false;
   for (let tier = lowestTier; tier <= highestTier && !hasRemovableLeft; tier++) {
     for (const s of copy) {
-      const pr = rebuiltProt.get(s.index);
       for (let i = 0; i < s.coins.length; i++) {
-        if (s.coins[i].type === CoinType.Default && s.coins[i].tier === tier && !isProtectedCoin(pr, i)) {
+        if (s.coins[i].type === CoinType.Default && s.coins[i].tier === tier && !isCoinCovered(s, i)) {
           hasRemovableLeft = true;
           break;
         }
@@ -241,21 +217,20 @@ export function trySimplifyCheckpointBoard(
         const cvIdx = sl.covers.findIndex((cv) => cv.id === pick.id);
         if (cvIdx >= 0) {
           const cv = sl.covers[cvIdx];
-          sl.coins = sl.coins.filter(
-            (c, idx) => !(c.type === CoinType.Default && idx >= cv.startIndex && idx < cv.startIndex + cv.coinsCount),
-          );
           sl.covers.splice(cvIdx, 1);
+          removeSlotCoins(sl, (c, idx) =>
+            c.type === CoinType.Default && idx >= cv.startIndex && idx < cv.startIndex + cv.coinsCount);
           changedSlots.add(sl.index);
           if (pick.category === FeatureType.Cage) {
             for (const other of copy) {
-              const before = other.coins.length;
-              other.coins = other.coins.filter((c) => !(c.type === CoinType.CageKey && c.groupId === cv.id));
-              if (other.coins.length !== before) changedSlots.add(other.index);
+              if (removeSlotCoins(other, c => c.type === CoinType.CageKey && c.groupId === cv.id)) {
+                changedSlots.add(other.index);
+              }
             }
           }
         }
       } else if (pick.category === FeatureType.HiddenCoins) {
-        sl.coins = sl.coins.filter((c) => c.uid !== pick.id);
+        removeSlotCoins(sl, c => c.uid === pick.id);
         changedSlots.add(sl.index);
       } else {
         const targetType =
@@ -269,9 +244,9 @@ export function trySimplifyCheckpointBoard(
                   ? CoinType.Puzzle
                   : CoinType.TrunkPart;
         for (const other of copy) {
-          const before = other.coins.length;
-          other.coins = other.coins.filter((c) => !(c.type === targetType && c.groupId === pick.id));
-          if (other.coins.length !== before) changedSlots.add(other.index);
+          if (removeSlotCoins(other, c => c.type === targetType && c.groupId === pick.id)) {
+            changedSlots.add(other.index);
+          }
         }
       }
       mechanicsRemoved = 1;
@@ -293,14 +268,24 @@ export function trySimplifyCheckpointBoard(
   for (const [gid, slotSet] of puzzleSlotsByGroup.entries()) {
     if (slotSet.size === 1) {
       const onlySlot = copy[[...slotSet][0]];
-      onlySlot.coins = onlySlot.coins.filter((c) => !(c.type === CoinType.Puzzle && c.groupId === gid));
+      removeSlotCoins(onlySlot, c => c.type === CoinType.Puzzle && c.groupId === gid);
       changedSlots.add(onlySlot.index);
       puzzlesRemoved++;
     }
   }
 
-  // Step 9: Resync surviving CageKey positions
+  // Reveal just the newly exposed front run, after all removal passes.
   for (const s of copy) {
+    const top = s.coins[s.coins.length - 1];
+    if (top?.type === CoinType.Hidden) {
+      for (let i = s.coins.length - 1; i >= 0; i--) {
+        const coin = s.coins[i];
+        if (coin.type !== CoinType.Hidden || coin.tier !== top.tier || isCoinCovered(s, i)) break;
+        coin.type = CoinType.Default;
+        coin.groupId = 0;
+        changedSlots.add(s.index);
+      }
+    }
     for (const cv of s.covers) {
       if (cv.type !== CoverType.Cage) continue;
       for (const other of copy) {

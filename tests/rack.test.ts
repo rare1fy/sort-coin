@@ -1,11 +1,44 @@
 import { describe, expect, it } from 'vitest';
-import { goalSeat, toolSeat, toolsFor } from '../src/present/enamel/rack';
+import { calendarSets, goalSeat, toolSeat, toolsFor } from '../src/present/enamel/rack';
+import { PocketSortEngine } from '../src/core/engine';
+import { CALENDAR_LEVELS } from '../src/core/data/calendarLevels';
 import { layoutFor } from '../src/present/enamel/layout';
 import { BoosterType, GameMode, SingleLevelFailType } from '../src/core/types';
 
 const campaign = { mode: GameMode.MainCampaign, calendarFailType: SingleLevelFailType.None, goals: [] };
 
 describe('Physical controls and goals', () => {
+  it('shows a single real checkpoint goal and keeps the dial within the shortest design width', () => {
+    const game = new PocketSortEngine();
+    const L = layoutFor(320, 568, { top: 56, bottom: 24, left: 0, right: 0 });
+    for (const stage of [0, 14, 51, 151, 613]) {
+      game.startMainCampaign('full', stage);
+      const snap = game.getSnapshot();
+      const g = goalSeat(L, snap, null);
+      expect(g.items).toHaveLength(1);
+      expect(g.checkpoint?.isRealCheckPoint).toBe(true);
+      expect(g.items[0].tier).toBe(snap.goals[0].coinTier);
+      expect(g.size * g.width * 1.05).toBeLessThan(L.W);
+      expect(g.y + g.size * 0.55).toBeLessThan(L.trayY);
+    }
+  });
+
+  it('counts all sets, including hidden coins, and respects undo without counting empty wells', () => {
+    const game = new PocketSortEngine();
+    for (const day of CALENDAR_LEVELS) {
+      game.startCalendarLevel(day.index);
+      const tiers = new Set(day.board.slots.flat().map(pack => pack[1]));
+      expect(calendarSets(game.slots)).toEqual({ done: 0, total: tiers.size });
+    }
+    game.startCalendarLevel(1);
+    const initial = calendarSets(game.slots);
+    game.activateBooster(BoosterType.Hammer);
+    game.tapSlot(0);
+    expect(calendarSets(game.slots)).toEqual({ done: 1, total: initial.total });
+    game.activateBooster(BoosterType.Undo);
+    expect(calendarSets(game.slots)).toEqual(initial);
+  });
+
   it('places five different tools in each mode', () => {
     const one = toolsFor(GameMode.MainCampaign),
       two = toolsFor(GameMode.CalendarSingle);

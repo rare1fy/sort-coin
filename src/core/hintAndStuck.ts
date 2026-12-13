@@ -1,6 +1,9 @@
 // Slot restrictions and ranked move hints.
 
+import { contiguousBlock, validMoveSpace } from './boosters';
+import { calendarHint } from './calendarHints';
 import { GAME_CONFIG } from './data/configData';
+import { isCoinAllowedInSlot, isCoinCovered, isSlotActive, isTargetSlotSuitable } from './slotRules';
 import {
   COINS_PER_SLOT_CAPACITY,
   CoinType,
@@ -10,14 +13,8 @@ import {
   type SlotModel,
 } from './types';
 
-export const enum HintRank {
-  None = 0,
-  Merge = 1,
-  SlotCleared = 2,
-  LinkedTierOpened = 3,
-  Consolidation = 4,
-  Deal = 5,
-}
+export { hasCalendarMove } from './calendarHints';
+export { isCoinAllowedInSlot, isCoinCovered, isSlotActive, isTargetSlotSuitable } from './slotRules';
 
 export interface CoinBundleInfo {
   coinType: CoinType;
@@ -26,33 +23,8 @@ export interface CoinBundleInfo {
   isLocked: boolean; // strictly whether coin is inside a CoverData range
 }
 
-const ITEMS_COIN_TYPES = new Set<CoinType>([
-  CoinType.CageKey,
-  CoinType.Puzzle,
-  CoinType.TrunkPart,
-]);
-
-export function isSlotActive(slot: SlotModel): boolean {
-  return slot.state === SlotState.Opened || slot.state === SlotState.RentOpened;
-}
-
 export function isSlotRented(slot: SlotModel): boolean {
   return slot.state === SlotState.RentOpened || slot.state === SlotState.RentLocked;
-}
-
-export function isCoinCovered(slot: SlotModel, coinIdx: number): boolean {
-  for (const c of slot.covers) {
-    if (coinIdx >= c.startIndex && coinIdx < c.startIndex + c.coinsCount) return true;
-  }
-  return false;
-}
-
-/** Exact `SlotTagLogic.IsCoinAllowedInSlot` */
-export function isCoinAllowedInSlot(slot: SlotModel, coinType: CoinType, coinTier: number): boolean {
-  if (coinType === CoinType.Rainbow) return true;
-  if (!slot.slotTag) return true;
-  if (coinType === CoinType.Boxed || ITEMS_COIN_TYPES.has(coinType)) return false;
-  return slot.slotTag.coinTier === coinTier;
 }
 
 /** Exact `CoinsLogic.GetBoardFullness`: active non-rented slots only. */
@@ -85,139 +57,89 @@ export function getAllCoinBundleInfos(slot: SlotModel): CoinBundleInfo[] {
   return out;
 }
 
-function hasAnyMechanicInSlot(slot: SlotModel): boolean {
-  if (slot.covers.length > 0) return true;
-  for (const c of slot.coins) {
-    if (c.type !== CoinType.Default) return true;
-  }
-  return false;
+const regular = (type: CoinType) => type === CoinType.Default || type === CoinType.Tied;
+
+function pureStack(slot: SlotModel, tier: number): boolean {
+  return !slot.covers.length && slot.coins.every(c => regular(c.type) && c.tier === tier);
 }
 
-/**
- * Exact `MoveHintLogic.FindBestMove` + `MoveHintSystem.CanSuggestDeal`.
- */
+function distance(a: number, b: number) {
+  return Math.abs((a % SLOTS_PER_LINE) - (b % SLOTS_PER_LINE)) +
+    Math.abs(Math.floor(a / SLOTS_PER_LINE) - Math.floor(b / SLOTS_PER_LINE));
+}
+
 export function findBestMoveHint(
   slots: readonly SlotModel[],
   canDealMode: boolean,
+  calendar = false,
+  movesLeft = 0,
 ): MoveHintResult {
-  const n = slots.length;
-  const available: boolean[] = new Array(n).fill(false);
-  const packs: CoinBundleInfo[][] = new Array(n);
+  if (calendar) return calendarHint(slots, movesLeft);
 
-  for (let i = 0; i < n; i++) {
-    const s = slots[i];
-    const avail = isSlotActive(s) && !hasAnyMechanicInSlot(s) && s.slotTag === null;
-    available[i] = avail;
-    packs[i] = avail ? getAllCoinBundleInfos(s) : [];
-  }
+  const active = slots.filter(isSlotActive);
+  let best: MoveHintResult | undefined;
+  let bestScore = -Infinity;
+  for (const src of active) {
+    const top = src.coins.length - 1;
+    const edge = src.coins[top];
+    if (!edge || isCoinCovered(src, top) ||
+        edge.type === CoinType.Frozen || edge.type === CoinType.CageKey ||
+        edge.type === CoinType.TrunkPart || edge.type === CoinType.Hidden ||
+        (src.coins.length === COINS_PER_SLOT_CAPACITY && pureStack(src, edge.tier))) continue;
 
-  const isMovablePack = (p: CoinBundleInfo) => !p.isLocked && p.coinType === CoinType.Default;
-  const isSameTierEdge = (p: CoinBundleInfo, tier: number) =>
-    !p.isLocked && p.coinType === CoinType.Default && p.coinTier === tier;
+    const range = contiguousBlock(src, top);
+    const count = top - range.start + 1;
+    const below = src.coins[range.start - 1];
+    const exposed = below && !isCoinCovered(src, range.start - 1);
+    const unlocks = exposed && (below.type === CoinType.Hidden || below.type === CoinType.CageKey);
+    const separates = below && !(exposed && regular(below.type) && regular(edge.type) && below.tier === edge.tier);
 
-  interface Candidate {
-    rank: HintRank;
-    sourceSlot: number;
-    targetSlot: number;
-    targetPackCount: number;
-  }
+    for (const dst of active) {
+      if (!validMoveSpace(src, range, dst, false) || !isCoinAllowedInSlot(dst, edge.type, edge.tier) ||
+          !isTargetSlotSuitable(dst, edge)) continue;
+      const size = dst.coins.length;
+      const target = dst.coins[size - 1];
+      if (target && isCoinCovered(dst, size - 1)) continue;
+      const rainbow = edge.type === CoinType.Rainbow || target?.type === CoinType.Rainbow;
+      const tier = edge.type === CoinType.Rainbow ? target?.tier : edge.tier;
+      if (edge.type === CoinType.Rainbow && target?.type === CoinType.Rainbow) continue;
+      const pure = !!target && (regular(edge.type) || edge.type === CoinType.Rainbow) &&
+        (rainbow ? !dst.covers.length && dst.coins.every(c =>
+          c.type === CoinType.Rainbow || regular(c.type) && c.tier === tier) : pureStack(dst, tier));
+      const merge = pure && tier > 0 && size + count >= COINS_PER_SLOT_CAPACITY;
+      const joins = target && edge.type === target.type && edge.tier === target.tier && edge.groupId === target.groupId;
+      const resolves = rainbow && (regular(edge.type) || target && regular(target.type));
 
-  let best: Candidate | null = null;
-
-  const isBetter = (cand: Candidate, cur: Candidate): boolean => {
-    if (cand.rank !== cur.rank) return cand.rank < cur.rank;
-    if (cand.targetPackCount !== cur.targetPackCount) {
-      return cand.targetPackCount > cur.targetPackCount;
-    }
-    const dist = (a: number, b: number) =>
-      Math.abs((a % SLOTS_PER_LINE) - (b % SLOTS_PER_LINE)) +
-      Math.abs(Math.floor(a / SLOTS_PER_LINE) - Math.floor(b / SLOTS_PER_LINE));
-    const cd = dist(cand.sourceSlot, cand.targetSlot);
-    const bd = dist(cur.sourceSlot, cur.targetSlot);
-    if (cd !== bd) return cd < bd;
-    return cand.sourceSlot % SLOTS_PER_LINE < cur.sourceSlot % SLOTS_PER_LINE;
-  };
-
-  for (let src = 0; src < n; src++) {
-    if (!available[src] || packs[src].length === 0) continue;
-    const srcPacks = packs[src];
-    const srcTop = srcPacks[srcPacks.length - 1];
-    if (!isMovablePack(srcTop)) continue;
-
-    for (let tgt = 0; tgt < n; tgt++) {
-      if (tgt === src || !available[tgt]) continue;
-      const tgtPacks = packs[tgt];
-      const tgtCount = slots[tgt].coins.length;
-      if (tgtPacks.length > 0) {
-        const tgtTop = tgtPacks[tgtPacks.length - 1];
-        if (!isSameTierEdge(tgtTop, srcTop.coinTier)) continue;
+      // Demand irreversible progress: merge, reveal, join two runs, or remove
+      // a boundary. Do not shuttle a pure pile via an empty slot or bury a box.
+      if (!merge) {
+        if (size + count > COINS_PER_SLOT_CAPACITY) continue;
+        if (!target ? !separates : !joins && !resolves && !(pure && (!below || separates))) continue;
       }
-
-      const freeSpace = COINS_PER_SLOT_CAPACITY - tgtCount;
-      const movedCount = Math.min(srcTop.count, freeSpace);
-      if (movedCount <= 0) continue;
-      const isSplit = movedCount < srcTop.count;
-
-      let rank = HintRank.None;
-      // Rank 1: Merge (checked BEFORE isSplit — partial split completing a 10-stack IS Rank 1!)
-      if (tgtCount + movedCount === COINS_PER_SLOT_CAPACITY && tgtPacks.length < 2) {
-        rank = HintRank.Merge;
-      } else if (!isSplit) {
-        if (tgtPacks.length !== 0 && srcPacks.length === 1) {
-          rank = HintRank.SlotCleared;
-        } else {
-          // Rank 3: LinkedTierOpened
-          let linked = false;
-          if (srcPacks.length >= 2) {
-            const opened = srcPacks[srcPacks.length - 2];
-            if (isMovablePack(opened)) {
-              for (let k = 0; k < n; k++) {
-                if (k === src || k === tgt || !available[k] || packs[k].length === 0) continue;
-                const topK = packs[k][packs[k].length - 1];
-                if (isSameTierEdge(topK, opened.coinTier)) {
-                  linked = true;
-                  break;
-                }
-              }
-            }
-          }
-          if (linked) {
-            rank = HintRank.LinkedTierOpened;
-          } else if (tgtPacks.length !== 0) {
-            rank = HintRank.Consolidation;
-          }
-        }
-      }
-
-      if (rank === HintRank.None) continue;
-      const targetPackCount = tgtPacks.length > 0 ? tgtPacks[tgtPacks.length - 1].count : 0;
-      const cand: Candidate = { rank, sourceSlot: src, targetSlot: tgt, targetPackCount };
-      if (!best || isBetter(cand, best)) {
-        best = cand;
+      const linked = exposed && !unlocks && regular(below.type) && active.some(s => {
+        if (s === src || s === dst) return false;
+        const last = s.coins.length - 1;
+        const c = s.coins[last];
+        return c && regular(c.type) && c.tier === below.tier && !isCoinCovered(s, last);
+      });
+      const fullMove = size + count <= COINS_PER_SLOT_CAPACITY;
+      const score = (merge ? 200 : 0) + (pure ? 40 : 0) + (target ? 15 : 0) +
+        (fullMove ? unlocks ? 35 : !below ? 20 : linked ? 18 : 0 : 0) +
+        (resolves ? 8 : 0) + size - distance(src.index, dst.index) * 0.1;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { kind: 'move', sourceSlot: src.index, targetSlot: dst.index };
       }
     }
   }
+  if (best) return best;
 
-  if (best) {
-    return { kind: 'move', sourceSlot: best.sourceSlot, targetSlot: best.targetSlot };
-  }
-
-  if (canDealMode) {
-    const fullness = getBoardFullness(slots);
-    let mixedTierSlots = 0;
-    for (let i = 0; i < n; i++) {
-      const sp = packs[i];
-      if (sp.length <= 1) continue;
-      const firstTier = sp[0].coinTier;
-      if (sp.some((p) => p.coinTier !== firstTier)) mixedTierSlots++;
-    }
-    if (
-      fullness < GAME_CONFIG.moveHint.dealHintMaxBoardFullness &&
-      mixedTierSlots <= GAME_CONFIG.moveHint.dealHintMaxMixedTierSlots
-    ) {
-      return { kind: 'deal', sourceSlot: -1, targetSlot: -1 };
-    }
-  }
-
-  return { kind: 'none', sourceSlot: -1, targetSlot: -1 };
+  const mixed = active.filter(s => {
+    const first = s.coins[0];
+    return first && s.coins.some(c => !regular(c.type) || c.tier !== first.tier);
+  });
+  const cfg = GAME_CONFIG.moveHint;
+  const deal = canDealMode && getBoardFullness(slots) < cfg.dealHintMaxBoardFullness &&
+    mixed.length <= cfg.dealHintMaxMixedTierSlots;
+  return { kind: deal ? 'deal' : 'none', sourceSlot: -1, targetSlot: -1 };
 }

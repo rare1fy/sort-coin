@@ -80,7 +80,15 @@ describe('Calendar continuity', () => {
     restored.startCalendarLevel(24, true);
     expect(restored.movesLeft).toBe(steps - 1);
     expect(restored.slots).toEqual(g.slots);
-    restored.activateBooster(BoosterType.Shuffle);
+    expect(restored.activateBooster(BoosterType.Shuffle)).toBe(true);
+    expect(restored.calendarStatus).toBe('playing');
+    expect(restored.movesLeft).toBe(steps - 1);
+    for (let i = 0; i < steps - 1 && restored.calendarStatus === 'playing'; i++) {
+      const hint = restored.getHint();
+      expect(hint.kind).toBe('move');
+      expect(restored.tapSlot(hint.sourceSlot) && restored.tapSlot(hint.targetSlot)).toBe(true);
+      expect(restored.movesLeft).toBe(steps - 2 - i);
+    }
     expect(restored.calendarStatus).toBe('won');
     expect(restored.reviveCalendarLevel()).toBe(false);
     expect(restored.exportProgress().calendarRuns).toHaveLength(0);

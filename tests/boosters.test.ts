@@ -86,6 +86,35 @@ describe('Booster activation', () => {
     expect(s.slotTag).toBeNull();
   });
 
+  it('keeps the shuffle charge when every campaign stack is pinned by a special coin', () => {
+    const g = game();
+    for (const slot of g.slots) {
+      if (slot.coins.length) slot.coins[slot.coins.length - 1].type = CoinType.Frozen;
+    }
+    const before = g.boosterCounts[Tool.Shuffle];
+    expect(boosterBlock(g.getSnapshot(), Tool.Shuffle)).toBeTruthy();
+    expect(g.activateBooster(Tool.Shuffle)).toBe(false);
+    expect(g.boosterCounts[Tool.Shuffle]).toBe(before);
+  });
+
+  it('checks visible tiers again after excluding the part of a curtain that covers a hidden coin', () => {
+    const g = game();
+    const slot = g.slots[1];
+    slot.coins[1].type = CoinType.Hidden;
+    slot.coins[2].tier = 2;
+    slot.covers.push({
+      type: CoverType.Curtain, id: 9, slotIndex: 1, startIndex: 0, coinsCount: 4,
+      stage: 1, maxStage: 1, targetTier: 2, keySlotIndex: -1, keyCoinIndex: -1,
+    });
+    expect(validBoosterTarget(Tool.Reverse, slot)).toBe(false);
+    slot.coins[5].tier = 3;
+    const ids = slot.coins.map(c => c.uid);
+    expect(g.activateBooster(Tool.Reverse)).toBe(true);
+    expect(g.tapSlot(1)).toBe(true);
+    expect(slot.coins.map(c => c.uid)).toEqual([...ids.slice(0, 4), ids[5], ids[4]]);
+    expect(slot.covers[0].startIndex).toBe(0);
+  });
+
   it('keeps aiming and execution consistent for covered stacks and invalid destinations', () => {
     const g = game();
     const [src, dst] = g.slots;
@@ -111,6 +140,11 @@ describe('Booster activation', () => {
     const gold = g.gold;
     g.boosterCounts[Tool.FreeMove] = 0;
     expect(g.activateBooster(Tool.FreeMove)).toBe(true);
+    expect(g.tapSlot(1, 0)).toBe(true);
+    expect(validMoveSpace(dst, g.selectedRange!, src, true)).toBe(false);
+    expect(g.tapSlot(0)).toBe(false);
+    expect(g.gold).toBe(gold);
+    expect(src.covers[0].id).toBe(8);
     for (const target of [1, 2]) {
       if (target === 2) g.slots[2].coins.push(...g.slots[4].coins.splice(0));
       expect(g.tapSlot(0, 2)).toBe(true);

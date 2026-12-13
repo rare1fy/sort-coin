@@ -1,4 +1,4 @@
-// 《里维埃拉筹码社 · Riviera Vintage Club》 Artisanal Editorial Cream-Parchment HUD (Concept D 1:1):
+// 《码了个币》 Artisanal Editorial Cream-Parchment HUD (Concept D 1:1):
 // - Zero thick black cartoon outlines, zero neon glossy plastic gradients, zero visual clutter!
 // - Top warm cream-parchment header plaque with brass double-hairline filigree border & scalloped level seal
 // - On-board perforated vintage paper ticket cards ("第6关 +600" & "额外 60秒") projected cleanly onto locked oak slots
@@ -719,15 +719,15 @@ export class MintHud {
     ctx.textBaseline = 'middle';
     ctx.fillStyle = INK_SEPIA;
     ctx.font = `700 11px ${SERIF}`;
-    ctx.fillText('RIVIERA VINTAGE CLUB · EST. 1928', w * 0.5, py + 23);
+    ctx.fillText('珐琅硬币收藏室', w * 0.5, py + 23);
 
     ctx.fillStyle = INK_ESPRESSO;
     ctx.font = `900 31px ${FONT}`;
-    ctx.fillText('里维埃拉筹码社', w * 0.5, py + 66);
+    ctx.fillText('码了个币', w * 0.5, py + 66);
 
     ctx.fillStyle = INK_SEPIA;
     ctx.font = `700 12px ${SERIF}`;
-    ctx.fillText('Artisanal 3D Coin Parlor · Pocket Sort', w * 0.5, py + 109);
+    ctx.fillText('同号凑齐十枚，合成新币', w * 0.5, py + 109);
 
     // Live 3D satin-metal coin preview line right below crest
     const sampleY = py + plaqueH + 16;

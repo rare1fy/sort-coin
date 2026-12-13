@@ -1,5 +1,5 @@
 import { rentTarget } from '../../core/boosters';
-import { BoosterType, GameMode, SingleLevelFailType, SlotState, type EngineSnapshot } from '../../core/types';
+import { BoosterType, COINS_PER_SLOT_CAPACITY, GameMode, SingleLevelFailType, SlotState, type EngineSnapshot } from '../../core/types';
 import type { LayoutMetrics } from '../view2d';
 
 const Hammer = BoosterType.Hammer;
@@ -47,6 +47,17 @@ export function toolSeat(L: LayoutMetrics, index: number, lift: number, press: n
 
 export type Goal = { coinTier: number; remaining: number };
 export type Dial = 'time' | 'moves' | 'coins' | 'empty';
+
+/** Count sets. Spare wells never need filling. */
+export function calendarSets(slots: EngineSnapshot['slots']) {
+  let done = 0, left = 0;
+  for (const s of slots) {
+    if (s.state === SlotState.Completed) done++;
+    left += s.coins.length;
+  }
+  return { done, total: done + left / COINS_PER_SLOT_CAPACITY };
+}
+
 export function goalSeat(
   L: LayoutMetrics,
   snap: Pick<EngineSnapshot, 'mode' | 'calendarFailType' | 'goals'>,
@@ -54,7 +65,11 @@ export function goalSeat(
 ) {
   const after = L.topY + Math.min(L.W * 0.091, (L.trayY - L.topY) * 0.354);
   const y = (after + L.trayY) / 2;
-  const goals = snap.mode === GameMode.CalendarSingle ? [] : (override ?? snap.goals);
+  // Helper tiers are ingredients, not additional win conditions. Only the
+  // checkpoint belongs in the campaign socket. QA can still test the full rack.
+  const target = snap.goals.find(goal => goal.isRealCheckPoint) ?? snap.goals[0];
+  const goals = snap.mode === GameMode.CalendarSingle ? [] : (override ?? (target ? [target] : []));
+  const checkpoint = !override && goals.length ? target : undefined;
   const dial: Dial =
     snap.mode === GameMode.CalendarSingle
       ? snap.calendarFailType === SingleLevelFailType.Moves
@@ -64,7 +79,7 @@ export function goalSeat(
         ? 'coins'
         : 'empty';
   const step = 2.04;
-  const width = goals.length ? Math.max(2.88, goals.length * step + 0.62) : dial === 'empty' ? 3.8 : 4.9;
+  const width = checkpoint ? 6.28 : goals.length ? Math.max(2.88, goals.length * step + 0.62) : dial === 'empty' ? 3.8 : 5.42;
   const size = Math.min(L.W * 0.134, (L.trayY - after) * 0.765, (L.W * 0.91) / width);
   const items = goals.map((g, i) => {
     const center = (i - (goals.length - 1) / 2) * step;
@@ -72,10 +87,10 @@ export function goalSeat(
       tier: g.coinTier,
       count: Math.max(0, g.remaining),
       center,
-      coinX: center - 0.505,
-      textX: center + 0.443,
+      coinX: checkpoint ? -1.39 : center - 0.505,
+      textX: checkpoint ? -0.19 : center + 0.443,
     };
   });
-  return { dial, width, size, y, items, step };
+  return { dial, width, size, y, items, step, checkpoint };
 }
 export type GoalSeat = ReturnType<typeof goalSeat>;

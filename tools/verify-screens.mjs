@@ -1,4 +1,4 @@
-// Automated 7-Screen Real-GPU WebGL Visual & Gameplay QA for 《皇家筹码局 · Royal Mint Table》
+// Automated 7-Screen Real-GPU WebGL Visual & Gameplay QA for 《码了个币》
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';

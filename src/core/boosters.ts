@@ -1,5 +1,5 @@
 import { GAME_CONFIG } from './data/configData';
-import { isCoinCovered, isSlotActive } from './hintAndStuck';
+import { isCoinCovered, isSlotActive } from './slotRules';
 import {
   BoosterType,
   COINS_PER_SLOT_CAPACITY,
@@ -28,15 +28,16 @@ export function rentTarget(slots: SlotModel[]): SlotModel | undefined {
   );
 }
 
-/** Only the suffix above the last hidden coin can turn over. */
+/** Reverse the visible suffix without cutting a curtain or cage in half. */
 export function reverseStart(slot: SlotModel): number {
   const coins = slot.coins;
-  let i = coins.length - 1;
-  let mixed = false;
-  for (; i >= 0 && coins[i].type !== CoinType.Hidden; i--) {
-    if (coins[i].tier !== coins[coins.length - 1].tier) mixed = true;
+  let start = coins.length;
+  while (start > 0 && coins[start - 1].type !== CoinType.Hidden) start--;
+  while (slot.covers.some(c => c.startIndex < start && start < c.startIndex + c.coinsCount)) start++;
+  for (let i = start + 1; i < coins.length; i++) {
+    if (coins[i].tier !== coins[start].tier) return start;
   }
-  return mixed ? i + 1 : -1;
+  return -1;
 }
 
 export function contiguousBlock(slot: SlotModel, index: number): CoinRange {
@@ -100,14 +101,13 @@ export function movesAsGroup(src: SlotModel, range: CoinRange): boolean {
 
 /** Share destination checks with the aiming highlights. Ordinary stacks can split. */
 export function moveSpaceIssue(src: SlotModel, range: CoinRange, dst: SlotModel, freeMove: boolean) {
-  if (
-    freeMove &&
-    src.covers.some(
+  if (freeMove) {
+    const movingCage = src.covers.some(
       (c) => c.type === CoverType.Cage && c.startIndex <= range.end && c.startIndex + c.coinsCount > range.start,
-    ) &&
-    (dst.coins.some((c) => c.type === CoinType.CageKey) || dst.covers.some((c) => c.type === CoverType.Cage))
-  ) {
-    return 'cage_deadlock';
+    );
+    const movingKey = src.coins.some((c, i) => i >= range.start && i <= range.end && c.type === CoinType.CageKey);
+    if ((movingCage && dst.coins.some(c => c.type === CoinType.CageKey)) ||
+        ((movingCage || movingKey) && dst.covers.some(c => c.type === CoverType.Cage))) return 'cage_deadlock';
   }
   const space = COINS_PER_SLOT_CAPACITY - dst.coins.length;
   if (space <= 0) return 'full';
@@ -141,9 +141,11 @@ export function boosterBlock(s: BoosterState, type: BoosterType): string | null 
       if (calendar) return '日历挑战无法租槽';
       return rentTarget(s.slots) ? null : '没有可租用的槽位';
     case BoosterType.Shuffle:
-      return s.slots.some((slot) => slot.state === SlotState.Opened && slot.coins.length > 0)
-        ? null
-        : '没有可洗牌的硬币';
+      return s.slots.some((slot) => {
+        const top = slot.coins.length - 1;
+        if (slot.state !== SlotState.Opened || top < 0) return false;
+        return calendar || (slot.coins[top].type === CoinType.Default && !isCoinCovered(slot, top));
+      }) ? null : '没有可洗牌的硬币';
     case BoosterType.Hammer:
       return s.slots.some((slot) => validBoosterTarget(type, slot)) ? null : '没有可敲碎的币槽';
     case BoosterType.Reverse:

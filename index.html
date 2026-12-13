@@ -3,7 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
-  <title>解压币需的</title>
+  <title>码了个币</title>
+  <meta name="theme-color" content="#103d35" />
+  <meta name="description" content="把同号硬币码到一起，凑满十枚合成新币。收集藏币册，挑战 38 道限时和限步谜题。" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='21' r='18' fill='%23a74b16'/%3E%3Ccircle cx='20' cy='18' r='16' fill='%23dc3823' stroke='%23ffd883' stroke-width='3'/%3E%3Cpath d='M13 15l7-5v17' stroke='%23fff6da' stroke-width='5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/src/assets/fonts.css" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
@@ -14,9 +17,26 @@
       font-family: "MintRounded", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
     }
     canvas { display: block; touch-action: none; }
+    #boot { position: fixed; inset: 0; z-index: 1; display: grid; place-content: center;
+      text-align: center; background: inherit; color: #ffe7a6; font: 700 15px system-ui,sans-serif; }
+    #boot strong { margin: 18px 0 9px; color: #fff3cf; font-size: 34px; text-shadow: 0 3px #994418; }
+    #boot::before { content: "1"; display: block; margin: auto; width: 52px; height: 52px;
+      font: 900 37px/52px system-ui,sans-serif; color: #fff2c5; border-radius: 50%;
+      background: linear-gradient(#ff906b,#e6241a 52%,#931008); border: 4px solid #ffe187;
+      box-shadow: 0 4px #bd630d, 0 12px 20px #07241f; animation: spin 1.45s ease-in-out infinite; }
+    @keyframes spin { 50% { transform: translateY(-9px) rotateY(180deg); } to { transform: rotateY(360deg); } }
+    @media (prefers-reduced-motion: reduce) { #boot::before { animation: none; } }
+    #boot button { color: #16483a; background: #fff1c7; border: 2px solid #e69b40; padding: 10px 26px;
+      border-radius: 14px; font: inherit; margin-top: 16px; cursor: pointer; }
   </style>
 </head>
 <body>
+  <div id="boot" role="status">
+    <strong>码了个币</strong>
+    <span>正在准备币盘…</span>
+    <button type="button" hidden onclick="location.reload()">重新加载</button>
+    <noscript>请开启 JavaScript 后再玩</noscript>
+  </div>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

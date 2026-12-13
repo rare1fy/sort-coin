@@ -59,6 +59,15 @@ export function openingPressure(pressure: number, losses: number, fullness: numb
   return losses || fullness >= 0.55 ? 0 : pressure;
 }
 
+/** The dispenser label and the actual deal must share the same pressure rules. */
+export function nextDealDifficulty(inputs: DealDifficultyInputs, scriptedPressure?: number): DealDifficultyState {
+  const state = evaluateDealDifficulty(inputs);
+  if (state.mode === DealDifficultyMode.Easier) return state;
+  const pressure = scriptedPressure ?? (state.mode === DealDifficultyMode.Harder ? state.iterator : 0);
+  const iterator = openingPressure(pressure, inputs.lossCount, inputs.boardFullness);
+  return { mode: iterator ? DealDifficultyMode.Harder : DealDifficultyMode.None, iterator };
+}
+
 function selectTriggerForLevel<T extends { fromLevel: number; toLevel: number }>(
   triggers: readonly T[],
   playerLevel: number,

@@ -80,12 +80,18 @@ export class EnamelTable {
     let gl: WebGLRenderingContext | null = null;
     // The mini-game adapter implements WebGL1. Probe extension support on a
     // spare canvas before taking ownership of the display on older devices.
-    if (HAS_DOM) gl = canvas.getContext('webgl2', options);
-    if (!gl) {
-      const probe = makeCanvas(2, 2).getContext('webgl', options);
-      if (!probe?.getExtension('ANGLE_instanced_arrays')) return null;
-      probe.getExtension('WEBGL_lose_context')?.loseContext();
-      gl = canvas.getContext('webgl', options);
+    try {
+      if (HAS_DOM) gl = canvas.getContext('webgl2', options);
+      if (!gl) {
+        const probe = makeCanvas(2, 2).getContext('webgl', options);
+        const canInstance = probe?.getExtension('ANGLE_instanced_arrays');
+        probe?.getExtension('WEBGL_lose_context')?.loseContext();
+        if (!canInstance) return null;
+        gl = canvas.getContext('webgl', options);
+      }
+    } catch {
+      // Some embedded browsers throw on a disabled context instead of returning null.
+      return null;
     }
     if (!gl) return null;
     return new EnamelTable(canvas, gl, font);
@@ -124,20 +130,33 @@ export class EnamelTable {
       tex.minFilter = T.LinearFilter;
     }
     this.overlay.add(flatLayer(this.hud), this.sparks.mesh);
-    if (HAS_DOM) {
-      document.fonts.load('900 24px MintRounded').then(() => {
-        this.batch.clearFontCache();
-        this.label = '';
-        this.invalidated = true;
-      });
-    }
+    if (HAS_DOM) void this.loadFont();
     const wake = () => {
       this.invalidated = true;
     };
-    canvas.addEventListener('webglcontextrestored', wake);
+    // Three restores its GL resources first. Rebuild every cached canvas
+    // label as well, even if the player lost the context on an idle screen.
+    canvas.addEventListener('webglcontextrestored', () => this.refreshLabels());
     if (HAS_DOM) document.addEventListener('visibilitychange', wake);
     else if (typeof wx !== 'undefined') wx.onShow?.(wake);
     else if (typeof tt !== 'undefined') tt.onShow?.(wake);
+  }
+
+  private async loadFont() {
+    try {
+      if (!document.fonts?.load) return;
+      await document.fonts.load('900 24px MintRounded', '0123456789发币');
+    } catch {
+      // Numerals already use the system font. A failed download can stay that way.
+      return;
+    }
+    this.refreshLabels();
+  }
+
+  private refreshLabels() {
+    this.batch.clearFontCache();
+    this.label = '';
+    this.invalidated = true;
   }
 
   resize(L: EnamelLayout, dpr: number) {
@@ -145,13 +164,18 @@ export class EnamelTable {
     this.invalidated = true;
     // Three floors fractional backing sizes by default. Round once for
     // both layers so that a HUD texel always maps to one physical pixel.
+    // The platform adapter may have already changed the canvas dimensions.
+    // Always update Three's own viewport alongside the camera aspect.
     this.renderer.setSize(Math.round(L.W * dpr), Math.round(L.H * dpr), false);
     const shadeScale = Math.min(HAS_DOM ? 2 : 1, dpr);
     for (const tex of [this.hud, this.shadow]) {
-      tex.dispose();
       const ratio = tex === this.hud ? dpr : shadeScale;
-      tex.image.width = Math.round(L.W * ratio);
-      tex.image.height = Math.round(L.H * ratio);
+      const w = Math.round(L.W * ratio), h = Math.round(L.H * ratio);
+      // Browser bars and mini-game safe areas can change without a new pixel size.
+      if (tex.image.width === w && tex.image.height === h) continue;
+      tex.dispose();
+      tex.image.width = w;
+      tex.image.height = h;
     }
     this.shade.setTransform(shadeScale, 0, 0, shadeScale, 0, 0);
     const cam = this.camera;

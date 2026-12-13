@@ -1,8 +1,12 @@
 // Enamel coin table: shared campaign, audio, controls and persistence.
 import { MintAudio } from './audio/sfx';
 import { CALENDAR_LEVELS } from './core/data/calendarLevels';
+import { knownCampaign } from './core/save';
 import { GAME_CONFIG } from './core/data/configData';
 import { PocketSortEngine, type SerializedProgress } from './core/engine';
+import { hasCalendarMove } from './core/hintAndStuck';
+import { collectStamp, nextChallenge, nextStamp, PAGE_SIZE, readJournal, recordClear, type Journal } from './core/journal';
+import { SaveSlot } from './platform/saveSlot';
 import { boosterBlock, boosterPrice } from './core/boosters';
 import { TableControls, validTargets } from './controls';
 import {
@@ -26,6 +30,7 @@ interface StoredSave {
   muted: boolean;
   vibration: boolean;
   progress: SerializedProgress;
+  journal?: Journal;
 }
 
 function bootstrap(): void {
@@ -39,20 +44,16 @@ function bootstrap(): void {
   let drawerOpen = false;
   let drawerTab: DrawerTab = 'settings';
   let calendarPage = 0;
+  let day = 1, dayResult = '', journalPage = 0, journalReceipt = '';
+  let slotOffer: { index: number; price: number } | undefined;
   let preview = GM;
 
-  // Load saved progress
-  try {
-    const raw = plat.readStore(SAVE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<StoredSave>;
-      if (typeof parsed.muted === 'boolean') audio.muted = parsed.muted;
-      if (typeof parsed.vibration === 'boolean') VIBE.on = parsed.vibration;
-      if (parsed.progress) engine.importProgress(parsed.progress);
-    }
-  } catch {
-    /* ignore corrupt save */
-  }
+  const saveSlot = new SaveSlot(plat, SAVE_KEY);
+  const saved = saveSlot.load<StoredSave>();
+  if (typeof saved?.muted === 'boolean') audio.muted = saved.muted;
+  if (typeof saved?.vibration === 'boolean') VIBE.on = saved.vibration;
+  if (saved?.progress) engine.importProgress(saved.progress);
+  const journal = readJournal(saved?.journal, engine.lastOpenedTier, engine.completedCalendars);
 
   // URL parameter overrides (?play=1, ?mode=calendar&cal=10, ?campaign=full&stage=44)
   if (HAS_DOM && typeof location !== 'undefined') {
@@ -70,8 +71,8 @@ function bootstrap(): void {
       showTitle = false;
     } else if (campParam || stageParam !== null) {
       preview = true;
-      const cid = campParam || engine.campaignId;
-      const stg = Math.max(0, parseInt(stageParam || '0', 10) || 0);
+      const cid = knownCampaign(campParam) ? campParam : engine.campaignId;
+      const stg = Math.min(1_000_000, Math.max(0, parseInt(stageParam || '0', 10) || 0));
       engine.startMainCampaign(cid, stg);
       showTitle = false;
     }
@@ -80,29 +81,24 @@ function bootstrap(): void {
   const persist = () => {
     // Preview links, QA board jumps and GM sessions never replace the player's save.
     if (preview) return;
-    try {
-      const data: StoredSave = {
-        muted: audio.muted,
-        vibration: VIBE.on,
-        progress: engine.exportProgress(),
-      };
-      plat.writeStore(SAVE_KEY, JSON.stringify(data));
-    } catch {
-      /* ignore */
-    }
+    const data: StoredSave = {
+      muted: audio.muted,
+      vibration: VIBE.on,
+      progress: engine.exportProgress(),
+      journal,
+    };
+    const before = saveSlot.notice;
+    saveSlot.save(data);
+    if (saveSlot.notice && before !== saveSlot.notice) showToast(saveSlot.notice, undefined, '#ffd085', 3);
   };
 
   const view = new TableView(plat.canvas);
 
   // Wake real rounded Chinese webfont immediately for crisp Canvas2D & stamped coin numerals
-  if (HAS_DOM && typeof document !== 'undefined' && document.fonts) {
-    Promise.allSettled([
-      document.fonts.load('500 16px MintRounded'),
-      document.fonts.load('700 18px MintRounded'),
-      document.fonts.load('800 22px MintRounded'),
-      document.fonts.load('900 28px MintRounded'),
-      document.fonts.ready,
-    ]);
+  if (HAS_DOM && document.fonts?.load) {
+    for (const weight of [700, 900]) {
+      Promise.resolve().then(() => document.fonts.load(weight + ' 18px MintRounded')).catch(() => {});
+    }
   }
 
   let cssW = plat.width();
@@ -150,7 +146,8 @@ function bootstrap(): void {
     if (kind === 'level') {
       showToast(
         promotion || '进入第 ' + current.playerLevel + ' 关',
-        current.mixedDeals ? '发币会混色，先留空槽' : rewardGold ? '已保存进度   +' + rewardGold + ' 金币' : undefined,
+        '+' + rewardGold + ' 金币   ·   ' + (current.mixedDeals ? '混色发币，先留空槽' :
+          nextStamp(journal).ready ? '藏币册有奖励可领' : '已到新检查点'),
         '#ffe278',
         1.85,
       );
@@ -168,7 +165,9 @@ function bootstrap(): void {
         audio.playDeselect();
       } else if (ev.type === 'merge') {
         if (ev.isNewTier) {
-          showToast('合成了 ' + ev.toTier + ' 号新币', undefined, '#ffe578', 1.45);
+          const reward = nextStamp(journal);
+          showToast('合成了 ' + ev.toTier + ' 号新币',
+            ev.toTier === reward.target ? '可在设置里的藏币册领取道具' : undefined, '#ffe578', 1.65);
         }
       } else if (ev.type === 'deal') {
         audio.playDeal(ev.dealtSlots.length);
@@ -197,7 +196,10 @@ function bootstrap(): void {
             : ev.rewardType === WinStreakRewardType.HighTierCoin
               ? `获得 1 枚 ${ev.tier ?? ''} 号币`
               : `获得 ${ev.amount} 金币`;
-        showToast('连胜奖励', desc, '#ffe478', 2.2);
+        const stamp = nextStamp(journal);
+        if (events.some(e => e.type === 'merge' && e.isNewTier && e.toTier === stamp.target)) {
+          showToast('连胜' + desc, '新币已入册，点设置可领道具', '#ffe478', 2.3);
+        } else showToast('连胜奖励', desc, '#ffe478', 2.2);
       } else if (ev.type === 'booster_used') {
         const map: Partial<Record<BoosterType, 'shuffle' | 'hammer' | 'freemove' | 'reverse' | 'undo' | 'rent'>> = {
           [BoosterType.Shuffle]: 'shuffle',
@@ -212,6 +214,7 @@ function bootstrap(): void {
         lastUse = plat.now();
         plat.vibrate('medium');
       } else if (ev.type === 'calendar_win' || ev.type === 'calendar_fail' || ev.type === 'no_more_moves') {
+        if (ev.type === 'calendar_win') dayResult = recordClear(journal, current, ev.rewardGold);
         toast = null;
         videoStatus = playVideo ? 'ready' : 'off';
       } else if (ev.type === 'mistake') {
@@ -219,7 +222,12 @@ function bootstrap(): void {
         if (ev.reason === 'no_space_to_deal') showToast('币槽已满，先挪出空位', undefined, '#ffd085', 1.3);
         else if (ev.reason === 'not_enough_gold')
           showToast('金币不足，合成硬币可以赚取金币', undefined, '#ffd085', 1.4);
-        else if (ev.reason === 'blocked_edge') showToast('先解开最前面的障碍', undefined, '#ffd085', 1.25);
+        else if (ev.reason === 'blocked_edge') showToast('先解开最前面的障碍', '点设置中的玩法说明查看机关', '#ffd085', 1.7);
+        else if (ev.reason === 'locked') {
+          const at = current.slots[ev.slotIndex]?.openAtPlayerLevel;
+          showToast(current.mode === GameMode.CalendarSingle ? '本关不使用这个槽' :
+            at && at > current.playerLevel ? '第 ' + at + ' 关免费开启' : '请先开启前一个币槽', undefined, '#ffd085', 1.3);
+        }
         else if (engine.activeBooster !== BoosterType.None) {
           const reasons: Record<string, string> = {
             hammer_incomplete: '剩余同色币不足 10 枚',
@@ -247,10 +255,15 @@ function bootstrap(): void {
       rewardGold = 0;
     }
     current = engine.getSnapshot();
+    if (current.mode === GameMode.MainCampaign) journal.highest = Math.max(journal.highest, current.lastOpenedTier);
     lease = current.slots.find((s) => s.state === SlotState.RentOpened);
     handleEngineEvents(events);
     view.setValidTargetSlots(validTargets(engine, current));
     view.sync(current, events);
+    if (current.mode === GameMode.CalendarSingle && current.calendarStatus === 'playing' &&
+        events.some(e => e.type === 'move' || e.type === 'booster_used') && !hasCalendarMove(current.slots)) {
+      showToast('暂时无法继续整理', current.canUndo ? '可撤销上一步，或用洗牌重新整理' : '可用洗牌，或从设置中免费重试', '#ffdb8a', 2.6);
+    }
     if (events.length > 0 || current.activeBooster !== BoosterType.None || activeHint) {
       idleTime = 0;
       activeHint = null;
@@ -313,9 +326,19 @@ function bootstrap(): void {
 
   const enterDay = (index: number) => {
     drawerOpen = showTitle = false;
+    if (engine.mode === GameMode.CalendarSingle && engine.calendarIndex === index && engine.calendarStatus === 'playing') return;
+    dayResult = '';
     engine.startCalendarLevel(index, true);
     syncAll();
     persist();
+  };
+
+  const openDay = (index: number) => {
+    if (!CALENDAR_LEVELS[index - 1]) return;
+    day = index;
+    calendarPage = Math.floor((day - 1) / calendarsPerPage);
+    drawerOpen = true;
+    drawerTab = 'day';
   };
 
   const requestHint = () => {
@@ -365,7 +388,7 @@ function bootstrap(): void {
     if (hit.id !== 'drawer_noop') audio.playButton();
     switch (hit.id) {
       case 'title_start_main':
-        showTitle = false;
+        showTitle = drawerOpen = false;
         engine.resumeMainCampaign();
         syncAll();
         return;
@@ -394,25 +417,65 @@ function bootstrap(): void {
         drawerTab = 'settings';
         persist();
         return;
+      case 'open_journal':
+        journalReceipt = '';
+        journalPage = Math.floor((journal.highest - 1) / PAGE_SIZE);
+        drawerTab = 'journal';
+        drawerOpen = true;
+        return;
+      case 'journal_page':
+        if (hit.payload >= 0 && hit.payload <= Math.floor(journal.highest / PAGE_SIZE)) journalPage = hit.payload;
+        return;
+      case 'collect_stamp': {
+        const reward = nextStamp(journal);
+        if (drawerOpen && drawerTab === 'journal' && collectStamp(journal, hit.payload, engine.boosterCounts)) {
+          journalReceipt = '已领取 ' + toolNames[reward.tool] + ' ×1';
+          audio.playSlotUnlock();
+          plat.vibrate('medium');
+          syncAll();
+          persist();
+        }
+        return;
+      }
+      case 'buy_slot': {
+        if (!drawerOpen || drawerTab !== 'slot' || !slotOffer || slotOffer.index !== hit.payload) return;
+        const { index, price } = slotOffer;
+        drawerOpen = false;
+        const target = engine.slots[index];
+        if (target?.state === SlotState.Purchaseable && target.price === price &&
+            engine.gold >= price && engine.mode === GameMode.MainCampaign && !engine.activeBooster &&
+            engine.selectedSlot === null && !engine.isNoMoreMoves) {
+          engine.tapSlot(index);
+          syncAll();
+        }
+        return;
+      }
       case 'open_drawer_camp':
         if (!GM) return;
         drawerOpen = true;
         drawerTab = 'campaign';
         return;
-      case 'open_drawer_cal':
+      case 'open_drawer_cal': {
         if (engine.mode === GameMode.CalendarSingle) persist();
-        openCalendar();
+        const latest = showTitle && Array.from(engine.pausedDays.keys()).pop();
+        if (latest) openDay(latest);
+        else openCalendar();
         return;
+      }
       case 'close_drawer':
         drawerOpen = false;
         return;
       case 'drawer_tab':
+      case 'help_topic':
         if (hit.payload === 'campaign' && !GM) return;
         if (hit.payload === 'calendar') openCalendar();
         else drawerTab = hit.payload;
         return;
       case 'cal_page':
         calendarPage = hit.payload;
+        return;
+      case 'back_calendar':
+        drawerTab = 'calendar';
         return;
       case 'pick_campaign':
         if (!GM) return;
@@ -436,7 +499,10 @@ function bootstrap(): void {
         );
         return;
       case 'pick_calendar':
-        enterDay(hit.payload);
+        openDay(hit.payload);
+        return;
+      case 'enter_day':
+        if (drawerOpen && drawerTab === 'day' && hit.payload === day) enterDay(day);
         return;
       case 'switch_main':
         showTitle = drawerOpen = false;
@@ -458,7 +524,8 @@ function bootstrap(): void {
         } else if (h.kind === 'none') {
           showToast(
             '暂时没有合适的移动',
-            current.mode === GameMode.CalendarSingle ? '试试撤销或使用其他道具' : '可以发币或使用道具',
+            current.mode === GameMode.CalendarSingle ? '可用洗牌或免费重试' :
+              current.canDeal ? '盘面较挤，留好空位再发币' : '请先开启空槽或使用道具',
             '#ffe578',
             1.5,
           );
@@ -485,11 +552,12 @@ function bootstrap(): void {
           persist();
         }
         return;
-      case 'cal_next':
-        if (engine.calendarIndex < CALENDAR_LEVELS.length) {
-          enterDay(engine.calendarIndex + 1);
-        } else openCalendar();
+      case 'cal_next': {
+        const next = nextChallenge(engine.calendarIndex, engine.completedCalendars);
+        if (next) openDay(next);
+        else openCalendar();
         return;
+      }
       case 'btn_vibe':
         VIBE.on = !VIBE.on;
         if (VIBE.on) plat.vibrate('light');
@@ -511,6 +579,14 @@ function bootstrap(): void {
     button: runButton,
     toolReady,
     useTool,
+    offerSlot: (index) => {
+      const s = current.slots[index];
+      if (s?.state !== SlotState.Purchaseable || !playable()) return;
+      slotOffer = { index, price: s.price };
+      drawerTab = 'slot';
+      drawerOpen = true;
+      audio.playButton();
+    },
     pressDeal: () => {
       audio.playDealPress();
       plat.vibrate('light');
@@ -710,7 +786,9 @@ function bootstrap(): void {
     cancelInput();
     persist();
   };
+  let contextLost = false;
   const resume = () => {
+    if (contextLost || (HAS_DOM && document.hidden)) return;
     cancelInput();
     suspended = false;
     audio.setVisible(true);
@@ -721,6 +799,14 @@ function bootstrap(): void {
     mini.onHide?.(pause);
     mini.onShow?.(resume);
   } else if (HAS_DOM) {
+    plat.canvas.addEventListener('webglcontextlost', () => {
+      contextLost = true;
+      pause();
+    });
+    plat.canvas.addEventListener('webglcontextrestored', () => {
+      contextLost = false;
+      resume();
+    });
     window.addEventListener('blur', cancelInput);
     plat.canvas.addEventListener?.('lostpointercapture', (event) =>
       controls.pointer('cancel', { id: event.pointerId, x: 0, y: 0 }),
@@ -730,17 +816,21 @@ function bootstrap(): void {
     document.addEventListener('visibilitychange', () => (document.hidden ? pause() : resume()));
   }
 
-  const frame = (now: number) => {
+  let boot = HAS_DOM ? document.getElementById('boot') : null;
+  const frame = () => {
     plat.raf(frame);
     if (suspended) return;
-    const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
+    // Mini-game frame timestamps can have a different origin than Date.now().
+    const now = plat.now();
+    const elapsed = Math.max(0, (now - prevTime) / 1000);
+    const dt = Math.min(0.05, Math.max(0.001, elapsed));
     prevTime = now;
     clock += dt;
 
     if (!showTitle && !drawerOpen && !purchase) {
       const leaseBucket = lease ? Math.ceil(lease.rentTimeLeft / 10) : 0;
       const dayClock = engine.calendarTimerStarted ? Math.ceil(engine.timeLeft / 10) : 0;
-      engine.tick(dt);
+      engine.tick(elapsed);
       const tickEvs = engine.drainEvents();
       // Slots are shared with the engine. Refresh derived goals, target
       // masks and inventory only on mutations, including a silent expiry.
@@ -762,11 +852,12 @@ function bootstrap(): void {
         engine.selectedSlot === null &&
         engine.activeBooster === BoosterType.None
       ) {
-        const idx = Math.max(0, Math.min(hintCfg.idleDelaySecondsByLevel.length - 1, engine.playerLevel - 1));
+        const level = current.mode === GameMode.CalendarSingle ? current.calendarIndex : engine.playerLevel;
+        const idx = Math.max(0, Math.min(hintCfg.idleDelaySecondsByLevel.length - 1, level - 1));
         const delay = hintCfg.idleDelaySecondsByLevel[idx] ?? 6;
         idleTime += dt;
         const lastAutoLevel = current.mode === GameMode.MainCampaign ? 2 : hintCfg.idleDelaySecondsByLevel.length;
-        if (idleTime >= delay && engine.playerLevel <= lastAutoLevel) {
+        if (idleTime >= delay && level <= lastAutoLevel) {
           const h = engine.getHint();
           idleTime = 0;
           if (h.kind !== 'none') {
@@ -791,9 +882,10 @@ function bootstrap(): void {
     }
 
     const snap = current;
-    const modalOpen =
-      (snap.mode === GameMode.CalendarSingle && snap.calendarStatus !== 'playing') ||
-      (snap.mode === GameMode.MainCampaign && snap.isNoMoreMoves);
+    // The saved campaign can be stuck while its owner is back in the lobby.
+    // Only the current board should own the outcome and its pointer shield.
+    const modalOpen = !showTitle && !drawerOpen &&
+      (snap.mode === GameMode.CalendarSingle ? snap.calendarStatus !== 'playing' : snap.isNoMoreMoves);
 
     view.update(dt, { showTitle, drawerOpen, modalOpen, snap });
     view.render({
@@ -806,15 +898,31 @@ function bootstrap(): void {
       calendarPage,
       completedCalendars: engine.completedCalendars,
       pausedDays: engine.pausedDays,
+      journal, journalPage, journalReceipt, day, dayResult, slotOffer,
+      saveNotice: preview ? '试玩模式 · 本次进度不保存' : saveSlot.notice,
       activeHint,
       purchase,
       toast,
       videoStatus,
       clock,
     });
+    if (boot && view.isReady()) {
+      boot.remove();
+      boot = null;
+    }
   };
 
   plat.raf(frame);
 }
 
+if (HAS_DOM) {
+  const showRetry = () => {
+    const panel = document.getElementById('boot');
+    if (!panel) return;
+    panel.querySelector('span')!.textContent = '币盘加载遇到问题';
+    panel.querySelector('button')!.hidden = false;
+  };
+  window.addEventListener('error', showRetry, { once: true });
+  window.setTimeout(showRetry, 16000);
+}
 bootstrap();
