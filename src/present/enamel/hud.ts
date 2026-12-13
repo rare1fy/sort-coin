@@ -383,10 +383,13 @@ export class EnamelHud {
     c.restore();
   }
 
-  confirm(L: LayoutMetrics, type: BoosterType) {
+  confirm(L: LayoutMetrics, st: Render2DState) {
+    const type = st.purchase;
+    const video = st.snap.canRefill && st.videoStatus !== 'off';
+    const canBuy = st.snap.gold >= boosterPrice(type);
     const c = this.c,
       w = Math.min(315, L.W - 38),
-      h = 166,
+      h = video ? 224 : 166,
       x = (L.W - w) / 2,
       y = (L.H - h) / 2;
     c.save();
@@ -398,22 +401,26 @@ export class EnamelHud {
     this.hit('drawer_noop', x, y, w, h);
     const targeted = type === BoosterType.Hammer || type === BoosterType.FreeMove || type === BoosterType.Reverse;
     giltText(c, '补充' + toolNames[type], L.W / 2, y + 25, 21, this.font, w * 0.54);
-    this.text(
-      boosterPrice(type) +
-        ' 金币购买 ' +
-        boosterPackSize(type) +
-        (targeted ? ' 次，选好目标后扣款' : ' 次，立即使用 1 次'),
-      L.W / 2,
-      y + 72,
-      15,
-      ink,
-      w - 32,
-    );
+    const offer = boosterPrice(type) + ' 金币购买 ' + boosterPackSize(type) +
+      (targeted ? ' 次，选好目标后扣款' : ' 次，立即使用 1 次');
+    let info = canBuy ? offer : '金币不足，需要 ' + boosterPrice(type) + ' 金币';
+    if (video && st.videoStatus === 'error') info = '广告暂时无法播放';
+    if (video && st.videoStatus === 'cancelled') info = '广告未播完，请重试';
+    this.text(info, L.W / 2, y + 72, 15, ink, w - 32);
+    if (video) {
+      const text = st.videoStatus === 'playing' ? '广告加载中' : '看完广告补充 1 次' + toolNames[type];
+      this.choice(x + 21, y + 98, w - 42, 44, text, true);
+      this.hit('refill_video', x + 21, y + 98, w - 42, 44, type);
+    }
+    const bottom = y + h - 68;
     const bw = (w - 56) / 2;
-    for (let i = 0; i < 2; i++) {
-      const bx = x + 21 + i * (bw + 14);
-      this.choice(bx, y + 98, bw, 44, i ? (targeted ? '选择目标' : '购买并使用') : '取消', !!i);
-      this.hit(i ? 'buy_tool' : 'cancel_tool', bx, y + 98, bw, 44, type);
+    const cancelWidth = canBuy ? bw : w - 42;
+    this.choice(x + 21, bottom, cancelWidth, 44, '取消', false);
+    this.hit('cancel_tool', x + 21, bottom, cancelWidth, 44, type);
+    if (canBuy) {
+      const bx = x + 35 + bw;
+      this.choice(bx, bottom, bw, 44, video ? boosterPrice(type) + ' 金币购买' : targeted ? '选择目标' : '购买并使用', !video);
+      this.hit('buy_tool', bx, bottom, bw, 44, type);
     }
     c.restore();
   }

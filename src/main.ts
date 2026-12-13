@@ -15,8 +15,10 @@ import {
   type MoveHintResult,
 } from './core/types';
 import { G, HAS_DOM, initPlatform, VIBE } from './platform/index';
+import { createRewardedVideo } from './platform/rewarded';
+import { toolNames } from './present/enamel/rack';
 import { calendarsPerPage, GM, type DrawerTab } from './present/menu';
-import { TableView, type HitRegion2D, type ToastBanner } from './present/view2d';
+import { TableView, type HitRegion2D, type ToastBanner, type VideoStatus } from './present/view2d';
 
 const SAVE_KEY = 'pocket_sort_mint_v1';
 
@@ -30,6 +32,8 @@ function bootstrap(): void {
   const plat = initPlatform();
   const audio = new MintAudio();
   const engine = new PocketSortEngine();
+  const playVideo = createRewardedVideo(plat.name);
+  let videoStatus: VideoStatus = playVideo ? 'ready' : 'off';
 
   let showTitle = true;
   let drawerOpen = false;
@@ -146,7 +150,7 @@ function bootstrap(): void {
     if (kind === 'level') {
       showToast(
         promotion || '进入第 ' + current.playerLevel + ' 关',
-        rewardGold ? '已保存进度   +' + rewardGold + ' 金币' : undefined,
+        current.mixedDeals ? '发币会混色，先留空槽' : rewardGold ? '已保存进度   +' + rewardGold + ' 金币' : undefined,
         '#ffe278',
         1.85,
       );
@@ -209,6 +213,7 @@ function bootstrap(): void {
         plat.vibrate('medium');
       } else if (ev.type === 'calendar_win' || ev.type === 'calendar_fail' || ev.type === 'no_more_moves') {
         toast = null;
+        videoStatus = playVideo ? 'ready' : 'off';
       } else if (ev.type === 'mistake') {
         audio.playError();
         if (ev.reason === 'no_space_to_deal') showToast('币槽已满，先挪出空位', undefined, '#ffd085', 1.3);
@@ -272,11 +277,12 @@ function bootstrap(): void {
       }
       if (empty) {
         const cost = boosterPrice(type);
-        if (current.gold < cost) {
+        if (current.gold < cost && (confirmed || !playVideo || !current.canRefill)) {
           showToast('金币不足，需要 ' + cost + ' 金币', undefined, '#ffd085', 1.45);
           return;
         }
         if (!confirmed) {
+          videoStatus = playVideo ? 'ready' : 'off';
           purchase = type;
           return;
         }
@@ -326,12 +332,31 @@ function bootstrap(): void {
     return hint;
   };
 
+  const watchVideo = async (tool?: BoosterType) => {
+    if (!playVideo || videoStatus === 'playing' || !(tool ? engine.canRefill : engine.canRentToContinue)) return;
+    const board = engine.slots;
+    videoStatus = 'playing';
+    const result = await playVideo();
+    videoStatus = result === 'completed' ? 'ready' : result;
+    if (result !== 'completed' || board !== engine.slots) return;
+    if (tool) {
+      if (purchase !== tool || !engine.refillBooster(tool)) return;
+      purchase = BoosterType.None;
+      syncAll();
+      persist();
+      showToast('获得 1 次' + toolNames[tool], undefined, '#a2ffc9', 1.4);
+    } else if (engine.rentToContinue('video')) syncAll();
+  };
+
   const runButton = (hit: HitRegion2D) => {
+    if (videoStatus === 'playing') return;
     if (purchase) {
       const buy = purchase;
       if (hit.id === 'buy_tool' && hit.payload === buy) {
         purchase = BoosterType.None;
         useTool(buy, true);
+      } else if (hit.id === 'refill_video' && hit.payload === buy) {
+        void watchVideo(buy);
       } else if (hit.id === 'cancel_tool') purchase = BoosterType.None;
       return;
     }
@@ -440,6 +465,13 @@ function bootstrap(): void {
         }
         return;
       }
+      case 'rescue_tool':
+      case 'rescue_gold':
+        if (engine.rentToContinue(hit.id === 'rescue_tool' ? 'tool' : 'gold')) syncAll();
+        return;
+      case 'rescue_video':
+        void watchVideo();
+        return;
       case 'btn_restart':
       case 'btn_checkpoint_retry':
         drawerOpen = false;
@@ -522,6 +554,7 @@ function bootstrap(): void {
 
   // Keyboard shortcuts on desktop (Space holds plunger down, releases to deal!)
   plat.onKey((type, code) => {
+    if (videoStatus === 'playing') return;
     if (controls.busy || (dealKeyDown && code !== 'Space')) {
       if (type === 'down' && code === 'Escape') cancelInput();
       return;
@@ -718,7 +751,7 @@ function bootstrap(): void {
         syncAll(tickEvs);
       } else current.timeLeft = engine.timeLeft;
 
-      // Idle auto-hint (exact MoveHintConfig IdleDelaySecondsByLevel)
+      // Fade out automatic coaching after onboarding. Manual hints stay free.
       const hintCfg = GAME_CONFIG.moveHint;
       if (
         !current.isNoMoreMoves &&
@@ -732,7 +765,8 @@ function bootstrap(): void {
         const idx = Math.max(0, Math.min(hintCfg.idleDelaySecondsByLevel.length - 1, engine.playerLevel - 1));
         const delay = hintCfg.idleDelaySecondsByLevel[idx] ?? 6;
         idleTime += dt;
-        if (idleTime >= delay && engine.playerLevel <= hintCfg.idleDelaySecondsByLevel.length) {
+        const lastAutoLevel = current.mode === GameMode.MainCampaign ? 2 : hintCfg.idleDelaySecondsByLevel.length;
+        if (idleTime >= delay && engine.playerLevel <= lastAutoLevel) {
           const h = engine.getHint();
           idleTime = 0;
           if (h.kind !== 'none') {
@@ -775,6 +809,7 @@ function bootstrap(): void {
       activeHint,
       purchase,
       toast,
+      videoStatus,
       clock,
     });
   };

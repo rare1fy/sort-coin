@@ -1,5 +1,4 @@
-// 《皇家铸币坊 · Pocket Sort》 Complete Pure-TypeScript Game Engine.
-// 100% faithful implementation of all verified Pocket Sort: Coin Puzzle algorithms from `libil2cpp.so`:
+// 《解压币需的》 TypeScript game engine.
 // - Main Campaign (6 official progression tables + infinite loop + multi-board TierWindow + WinStreak + Goals)
 // - Calendar Single-Level Mode (all 38 official Calendar levels + Slot Completion + Time/Moves fail + Revive)
 // - Full Deal Pipeline + Dynamic Difficulty (5 modifiers) + HardDealMark + CheckpointSimplifier
@@ -19,6 +18,7 @@ import {
   rentTarget,
   reverseStart,
   validBoosterTarget,
+  validMoveSpace,
 } from './boosters';
 import {
   cloneSlots,
@@ -30,6 +30,7 @@ import {
   createHardDealState,
   DealDifficultyMode,
   getCleanWinsInRowAfterLevelUp,
+  openingPressure,
   recordLandedDealForHardMark,
   rollNextHardDealMark,
   type HardDealState,
@@ -38,7 +39,6 @@ import { executePocketSortDeal } from './dealPipeline';
 import {
   findBestMoveHint,
   getBoardFullness,
-  hasAnyAvailableAction,
   isCoinAllowedInSlot,
   isCoinCovered,
   isSlotActive,
@@ -114,6 +114,9 @@ const RAINBOW_BLOCKING_TYPES = new Set<CoinType>([
 // A move and all its automatic reveals/completions are a single undo step.
 type UndoEntry = { slots: SlotModel[]; movesLeft: number; mergesTotal: number };
 
+// Merge and streak earnings share a budget across all attempts at this checkpoint.
+const PLAY_GOLD_PER_LEVEL = 30;
+
 export interface SerializedProgress {
   version: 2;
   slots: SlotModel[];
@@ -129,6 +132,9 @@ export interface SerializedProgress {
   lastOpenedTier: number;
   openedSlotsCount: number;
   gold: number;
+  playGold?: number;
+  rescued?: boolean;
+  refilled?: boolean;
   boosterCounts: Record<BoosterType, number>;
   lossCount: number;
   cleanWinsInRow: number;
@@ -155,7 +161,10 @@ export class PocketSortEngine {
   firstOpenedTier = 1;
   lastOpenedTier = 2;
   openedSlotsCount = 5;
-  gold = 1200;
+  gold = 120;
+  private playGold = 0;
+  private rescued = false;
+  private refilled = false;
 
   slots: SlotModel[] = [];
   checkpointSlots: SlotModel[] = [];
@@ -164,12 +173,12 @@ export class PocketSortEngine {
   activeBooster: BoosterType = BoosterType.None;
   boosterCounts: Record<BoosterType, number> = {
     [BoosterType.None]: 0,
-    [BoosterType.Shuffle]: 5,
-    [BoosterType.Hammer]: 5,
-    [BoosterType.Undo]: 8,
-    [BoosterType.FreeMove]: 5,
-    [BoosterType.Reverse]: 6,
-    [BoosterType.RentSlot]: 3,
+    [BoosterType.Shuffle]: 1,
+    [BoosterType.Hammer]: 1,
+    [BoosterType.Undo]: 2,
+    [BoosterType.FreeMove]: 1,
+    [BoosterType.Reverse]: 1,
+    [BoosterType.RentSlot]: 1,
   };
 
   winStreak: WinStreakState = createInitialWinStreak();
@@ -254,6 +263,9 @@ export class PocketSortEngine {
     this.dealCountOnLevel = 0;
     this.lastDealDifficulty = '标准';
     this.lossCount = 0;
+    this.playGold = 0;
+    this.rescued = false;
+    this.refilled = false;
     this.hardDeal = createHardDealState();
     this.simplifier = createCheckpointSimplifierState();
 
@@ -527,15 +539,17 @@ export class PocketSortEngine {
     return this.tryMoveBlock(srcIdx, range, slotIndex, true);
   }
 
+  private canLift(slot: SlotModel): boolean {
+    const edge = slot.coins[slot.coins.length - 1];
+    return isSlotActive(slot) && !!edge && !this.isSlotMergeReady(slot) &&
+      !NON_SELECTABLE_EDGE_TYPES.has(edge.type) && !this.isEdgeCoinCovered(slot);
+  }
+
   trySelectSourceSlot(slotIndex: number): boolean {
     const slot = this.slots[slotIndex];
-    if (!isSlotActive(slot) || slot.coins.length === 0 || this.isSlotMergeReady(slot)) {
-      this.emit({ type: 'mistake', slotIndex, reason: 'empty_or_busy' });
-      return false;
-    }
-    const edge = slot.coins[slot.coins.length - 1];
-    if (NON_SELECTABLE_EDGE_TYPES.has(edge.type) || this.isEdgeCoinCovered(slot)) {
-      this.emit({ type: 'mistake', slotIndex, reason: 'blocked_edge' });
+    if (!this.canLift(slot)) {
+      const blocked = isSlotActive(slot) && slot.coins.length && !this.isSlotMergeReady(slot);
+      this.emit({ type: 'mistake', slotIndex, reason: blocked ? 'blocked_edge' : 'empty_or_busy' });
       return false;
     }
 
@@ -950,8 +964,7 @@ export class PocketSortEngine {
 
       mergedTiers.push(fromTier);
       this.mergesTotal++;
-      // Small soft currency drip on every merge so players can purchase slots & boosters organically
-      this.gold += Math.max(5, fromTier * 4);
+      this.awardPlayGold(2);
 
       this.emit({
         type: 'merge',
@@ -1119,14 +1132,21 @@ export class PocketSortEngine {
     }
   }
 
+  private awardPlayGold(amount: number): number {
+    const earned = Math.min(amount, PLAY_GOLD_PER_LEVEL - this.playGold);
+    this.playGold += earned;
+    this.gold += earned;
+    return earned;
+  }
+
   private updateWinStreakAfterMerge(mergeCount: number): void {
     const reward = getCurrentWinStreakReward(this.winStreak);
     this.winStreak.mergesCount = Math.min(this.winStreak.mergesCount + mergeCount, reward.merges);
     if (this.winStreak.mergesCount >= reward.merges) {
       if (reward.type === WinStreakRewardType.SoftCurrency) {
-        this.winStreak.vaultGold += reward.amount * 25;
-        this.gold += reward.amount * 25;
-        this.emit({ type: 'win_streak_reward', rewardType: reward.type, amount: reward.amount * 25 });
+        const amount = this.awardPlayGold(reward.amount * 5);
+        this.winStreak.vaultGold += amount;
+        if (amount) this.emit({ type: 'win_streak_reward', rewardType: reward.type, amount });
       } else if (reward.type === WinStreakRewardType.HighTierCoin) {
         const tier = Math.max(
           this.firstOpenedTier,
@@ -1169,7 +1189,11 @@ export class PocketSortEngine {
 
     if (levelsGained >= 1) {
       this.cleanWinsInRow = getCleanWinsInRowAfterLevelUp(this.cleanWinsInRow, this.lossCount, levelsGained);
-      const rewardGold = 120 * levelsGained;
+      this.undoStack = [];
+      this.playGold = 0;
+      this.rescued = false;
+      this.refilled = false;
+      const rewardGold = 35 * levelsGained;
       this.gold += rewardGold;
       this.lossCount = 0;
       this.dealCountOnLevel = 0;
@@ -1260,6 +1284,7 @@ export class PocketSortEngine {
 
     const wasHard = this.hardDeal.isNextDealHard;
     if (!silent) {
+      this.undoStack = [];
       this.dealCountOnLevel++;
       recordLandedDealForHardMark(this.hardDeal, this.dealCountOnLevel, stage.hardDeal, this.random);
       if (GAME_CONFIG.winStreak.resetOnDeal) {
@@ -1327,7 +1352,9 @@ export class PocketSortEngine {
       return;
     }
     this.undoStack = [];
-    this.lossCount++;
+    // Resetting a fresh challenge from the menu must not skip its pressure.
+    if (this.isNoMoreMoves || !this.getCurrentStage().opening) this.lossCount++;
+    this.rescued = false;
     this.cleanWinsInRow = 0;
     this.dealCountOnLevel = 0;
     this.hardDeal = createHardDealState();
@@ -1368,6 +1395,19 @@ export class PocketSortEngine {
   // ═══════════════════════════════════════════════════════════════════════════
   // ALL 6 BOOSTERS (SHUFFLE, HAMMER, FREEMOVE, REVERSE, UNDO, RENTSLOT)
   // ═══════════════════════════════════════════════════════════════════════════
+
+  get canRefill(): boolean {
+    return this.mode === GameMode.MainCampaign && this.playerLevel >= 3 && !this.isNoMoreMoves && !this.refilled;
+  }
+
+  /** A completed video restocks one charge. It never fires the tool on the player's behalf. */
+  refillBooster(type: BoosterType): boolean {
+    if (!this.canRefill || type === BoosterType.None || type === BoosterType.Undo ||
+        this.boosterCounts[type] !== 0 || boosterBlock(this, type)) return false;
+    this.refilled = true;
+    this.boosterCounts[type] = 1;
+    return true;
+  }
 
   activateBooster(type: BoosterType): boolean {
     if (this.activeBooster === type || type === BoosterType.None) {
@@ -1813,14 +1853,32 @@ export class PocketSortEngine {
     return true;
   }
 
-  /** RentSlot booster: opens one locked/purchaseable slot temporarily for `RentDuration` (60s)! */
-  private executeRentSlotBooster(): boolean {
+  /** A rescue must add a legal destination. Extending an occupied lease won't help. */
+  get canRentToContinue(): boolean {
+    if (this.mode !== GameMode.MainCampaign || !this.isNoMoreMoves || this.rescued) return false;
+    const target = rentTarget(this.slots);
+    return !!target && target.state !== SlotState.RentOpened && this.slots.some(s => this.canLift(s));
+  }
+
+  rentToContinue(source: 'tool' | 'gold' | 'video'): boolean {
+    if (!this.canRentToContinue) return false;
+    const stocked = this.boosterCounts[BoosterType.RentSlot] > 0;
+    if (source === 'tool' && !stocked) return false;
+    if (source === 'gold' && (stocked || this.gold < boosterPrice(BoosterType.RentSlot))) return false;
+    this.rescued = true;
+    this.clearSelection();
+    this.activeBooster = BoosterType.None;
+    return this.executeRentSlotBooster(source === 'video');
+  }
+
+  private executeRentSlotBooster(rewarded = false): boolean {
     const cand = rentTarget(this.slots);
     if (!cand) return false;
     const remaining = cand.state === SlotState.RentOpened ? cand.rentTimeLeft : 0;
     cand.state = SlotState.RentOpened;
     cand.rentTimeLeft = remaining + GAME_CONFIG.mechanics.rentSlot.rentDuration;
-    this.consumeBooster(BoosterType.RentSlot, cand.index);
+    if (rewarded) this.emit({ type: 'booster_used', booster: BoosterType.RentSlot, slotIndex: cand.index });
+    else this.consumeBooster(BoosterType.RentSlot, cand.index);
     this.refreshStuckState();
     return true;
   }
@@ -1880,7 +1938,15 @@ export class PocketSortEngine {
       this.isNoMoreMoves = false;
       return;
     }
-    const hasAction = hasAnyAvailableAction(this.slots, (s) => this.isSlotMergeReady(s), true);
+    // Even one remaining seat accepts a deal. When the dispenser is full,
+    // a rented slot can still accept regular moves, including split stacks.
+    const hasAction = this.canDeal() || this.slots[this.openedSlotsCount]?.state === SlotState.Free || this.slots.some(src => {
+      if (!this.canLift(src)) return false;
+      const range = contiguousBlock(src, src.coins.length - 1);
+      const edge = src.coins[range.end];
+      return this.slots.some(dst => validMoveSpace(src, range, dst, false) &&
+        isCoinAllowedInSlot(dst, edge.type, edge.tier) && this.isTargetSlotSuitable(dst, edge));
+    });
     const wasStuck = this.isNoMoreMoves;
     this.isNoMoreMoves = !hasAction;
     if (this.isNoMoreMoves && !wasStuck) {
@@ -1889,6 +1955,8 @@ export class PocketSortEngine {
   }
 
   getSnapshot(): EngineSnapshot {
+    const boardFullness = getBoardFullness(this.slots);
+    const pressure = this.mode === GameMode.MainCampaign ? this.getCurrentStage().opening?.pressure : 0;
     return {
       mode: this.mode,
       campaignId: this.campaignId,
@@ -1909,13 +1977,16 @@ export class PocketSortEngine {
           : [],
       winStreak: { ...this.winStreak },
       isNextDealHard: this.hardDeal.isNextDealHard,
+      mixedDeals: openingPressure(pressure ?? 0, this.lossCount, boardFullness) === 2,
       dealCountOnLevel: this.dealCountOnLevel,
       lossCount: this.lossCount,
       cleanWinsInRow: this.cleanWinsInRow,
-      boardFullness: getBoardFullness(this.slots),
+      boardFullness,
       canDeal: this.canDeal(),
       canUndo: this.canUndo,
       isNoMoreMoves: this.isNoMoreMoves,
+      canRentToContinue: this.canRentToContinue,
+      canRefill: this.canRefill,
       calendarIndex: this.calendarIndex,
       calendarFailType: this.calendarFailType,
       movesLeft: this.movesLeft,
@@ -1932,6 +2003,9 @@ export class PocketSortEngine {
       version: 2,
       slots: cloneSlots(this.suspendedSlots ?? this.slots),
       checkpointSlots: cloneSlots(this.checkpointSlots),
+      playGold: this.playGold,
+      rescued: this.rescued,
+      refilled: this.refilled,
       hardDeal: { ...this.hardDeal },
       simplifier: { ...this.simplifier },
       lastDealDifficulty: this.lastDealDifficulty,
@@ -2027,6 +2101,9 @@ export class PocketSortEngine {
       }
     }
     if (validStreak(p.winStreak)) this.winStreak = { ...p.winStreak };
+    this.playGold = integer(p.playGold, 0, PLAY_GOLD_PER_LEVEL) ? p.playGold : 0;
+    this.rescued = p.rescued === true;
+    this.refilled = p.refilled === true;
     if (integer(p.lossCount)) this.lossCount = p.lossCount;
     if (integer(p.cleanWinsInRow)) this.cleanWinsInRow = p.cleanWinsInRow;
     if (integer(p.dealCountOnLevel)) this.dealCountOnLevel = p.dealCountOnLevel;

@@ -8,6 +8,7 @@ import { quickRentIndex, rentLidIndex } from '../src/present/enamel/rack';
 describe('Board hourglass', () => {
   it('keeps the lid in place while picking up coins and aiming other tools', () => {
     const engine = new PocketSortEngine();
+    engine.boosterCounts[Tool.RentSlot] = 2;
     const indices = () => [rentLidIndex(engine.getSnapshot()), quickRentIndex(engine.getSnapshot())];
     expect(indices()).toEqual([6, 6]);
     engine.tapSlot(0);

@@ -226,6 +226,7 @@ export interface EngineSnapshot {
   goals: LevelGoalView[];
   winStreak: WinStreakState;
   isNextDealHard: boolean;
+  mixedDeals: boolean;
   dealCountOnLevel: number;
   lossCount: number;
   cleanWinsInRow: number;
@@ -233,6 +234,8 @@ export interface EngineSnapshot {
   canDeal: boolean;
   canUndo: boolean;
   isNoMoreMoves: boolean;
+  canRentToContinue: boolean;
+  canRefill: boolean;
   // Calendar single-level fields
   calendarIndex: number;
   calendarFailType: SingleLevelFailType;

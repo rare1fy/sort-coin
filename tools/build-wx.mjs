@@ -32,6 +32,10 @@ await esbuild.build({
   define: {
     __DEV__: 'false',
     __BUILD__: JSON.stringify(new Date().toISOString().slice(0, 16)),
+    __REWARDED_AD_UNITS__: JSON.stringify({
+      wx: process.env.WX_REWARDED_AD_UNIT_ID,
+      tt: process.env.TT_REWARDED_AD_UNIT_ID,
+    }),
   },
   outfile: path.join(outDir, 'game.bundle.js'),
   plugins: [wxPlugin],

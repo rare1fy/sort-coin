@@ -1,5 +1,4 @@
-// Exact Stage Progression (`StagesProgressData` + infinite `LoopProgressData`), `GoalsLogic`,
-// `WinStreakLogic`, and initial board snapshot helpers verified verbatim from `libil2cpp.so`.
+// Campaign progression, goals, streaks and initial board snapshots.
 
 import { GAME_CONFIG } from './data/configData';
 import { CAMPAIGNS, SLOT_LAYOUT_PALETTE, type RawCampaignData, type RawStageEntry } from './data/stagesData';
@@ -34,7 +33,33 @@ export interface ResolvedStageData {
   trunk?: readonly [number, number, number, number, number, number, number, number];
   slotTag?: readonly [number, number, number];
   hardDeal?: readonly [number, number];
+  opening?: Opening;
 }
+
+// Shorter goals for the first board. Keep the same stage/level indices for
+// existing saves, including the intermediate targets between checkpoints.
+type Opening = { tier: number; count: number; pressure: 0 | 1 | 2 };
+const opening: Opening[] = [
+  { tier: 4, count: 1, pressure: 0 },
+  { tier: 5, count: 1, pressure: 0 },
+  { tier: 5, count: 7, pressure: 2 },
+  { tier: 6, count: 1, pressure: 0 },
+  { tier: 6, count: 5, pressure: 2 },
+  { tier: 6, count: 7, pressure: 0 },
+  { tier: 7, count: 1, pressure: 1 },
+  { tier: 7, count: 5, pressure: 0 },
+  { tier: 7, count: 7, pressure: 0 },
+  { tier: 8, count: 1, pressure: 2 },
+  { tier: 8, count: 5, pressure: 0 },
+  { tier: 9, count: 1, pressure: 1 },
+  { tier: 9, count: 5, pressure: 0 },
+  { tier: 10, count: 1, pressure: 1 },
+  { tier: 10, count: 7, pressure: 0 },
+];
+
+// A new empty slot at selected milestones. Buying one early still
+// works and never takes an already opened slot away from a returning player.
+const freeAt = [1, 4, 8, 11, 13];
 
 const LOOP_CYCLE_TIER_STEP = GAME_CONFIG.deal.tierWindow.boardStartTierShift; // 9
 
@@ -74,12 +99,29 @@ export function resolveStageData(campaignId: string, stageIndex: number): Resolv
     openAtPlayerLevel: openAt >= 0 ? openAt + levelShift : -1,
   }));
 
+  const playerLevel = raw.lvl + levelShift;
+  const plan = campaignId === 'full' ? opening[playerLevel - 1] : undefined;
+  // The table records the threshold just passed, while the player sees the
+  // goal ahead. A non-checkpoint entry tracks the next pair of merged coins.
+  const previous = campaignId === 'full' ? opening[playerLevel - 2] : undefined;
+  if (plan) {
+    for (let i = 0; i < freeAt.length; i++) {
+      const free = playerLevel >= freeAt[i];
+      slotsLayout[5 + i] = {
+        state: free ? SlotState.Free : SlotState.Purchaseable,
+        price: free ? 0 : 600,
+        openAtPlayerLevel: free ? -1 : freeAt[i],
+      };
+    }
+  }
+
   return {
     stageIndex: safeIdx,
-    playerLevel: raw.lvl + levelShift,
+    playerLevel,
     isRealCheckPoint: raw.cp === 1,
-    targetCoinTier: raw.tgt[1] + tierShift,
-    targetCoinCount: raw.tgt[2],
+    targetCoinTier: previous?.tier ?? raw.tgt[1] + tierShift,
+    targetCoinCount: previous ? previous.count + (raw.cp ? 0 : 2) : raw.tgt[2],
+    opening: plan,
     maxGroupCountByDeal: raw.maxGrp,
     slotsLayout,
     rainbow: raw.rainbow,

@@ -422,6 +422,7 @@ describe('All 6 Boosters, MoveHint, NoMoreMoves, & CheckpointSimplifier', () => 
     eng.checkpointSlots = eng.slots.map((s) => ({ ...s, coins: s.coins.map((c) => ({ ...c })), covers: [], slotTag: null }));
     const beforeCoins = eng.slots.reduce((a, s) => a + s.coins.length, 0);
     eng.lossCount = 3;
+    eng.isNoMoreMoves = true;
     eng.restartFromCheckpoint(); // 4th loss!
     const afterCoins = eng.slots.reduce((a, s) => a + s.coins.length, 0);
     expect(afterCoins).toBeLessThan(beforeCoins);

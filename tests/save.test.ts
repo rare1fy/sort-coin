@@ -91,6 +91,7 @@ describe('Calendar continuity', () => {
 describe('Campaign continuity', () => {
   it('returns to the same board after changing calendar puzzles, with shared inventory', () => {
     const g = game();
+    g.gold = 600;
     g.tapSlot(0);
     g.tapSlot(1);
     g.tapSlot(5);
@@ -191,8 +192,8 @@ describe('Campaign continuity', () => {
     g.importProgress(save);
     expect(g.slots[0].coins[0].tier).toBe(2);
     expect(g.slots).not.toBe(g.checkpointSlots);
-    expect(g.gold).toBe(1200);
-    expect(g.boosterCounts[BoosterType.Hammer]).toBe(5);
+    expect(g.gold).toBe(120);
+    expect(g.boosterCounts[BoosterType.Hammer]).toBe(1);
     g.importProgress({
       campaignId: 'full',
       stageIndex: 0,

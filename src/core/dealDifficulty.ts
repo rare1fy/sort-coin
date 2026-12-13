@@ -54,6 +54,11 @@ export interface DealModBoardSnapshot {
 const EPS = 1e-4;
 const CFG = GAME_CONFIG.dealDifficulty;
 
+export function openingPressure(pressure: number, losses: number, fullness: number): number {
+  // Once the board is crowded, or on a retry, stop adding extra layers.
+  return losses || fullness >= 0.55 ? 0 : pressure;
+}
+
 function selectTriggerForLevel<T extends { fromLevel: number; toLevel: number }>(
   triggers: readonly T[],
   playerLevel: number,

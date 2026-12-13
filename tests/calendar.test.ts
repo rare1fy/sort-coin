@@ -69,6 +69,7 @@ describe('Calendar coin conservation', () => {
   it('rejects empty, locked or incomplete sets before charging a hammer or recording a turn', () => {
     const g = game(24);
     g.boosterCounts[Tool.Hammer] = 0;
+    g.gold = 180;
     const gold = g.gold;
     expect(g.activateBooster(Tool.Hammer)).toBe(true);
     expect(g.tapSlot(9)).toBe(false);

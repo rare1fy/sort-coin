@@ -66,6 +66,8 @@ export interface HitRegion2D {
   payload?: any;
 }
 
+export type VideoStatus = 'off' | 'ready' | 'playing' | 'cancelled' | 'error';
+
 export interface Render2DState {
   snap: EngineSnapshot;
   muted: boolean;
@@ -79,6 +81,7 @@ export interface Render2DState {
   activeHint: MoveHintResult | null;
   toast: ToastBanner | null;
   purchase: BoosterType;
+  videoStatus: VideoStatus;
   clock: number;
 }
 
@@ -2036,6 +2039,7 @@ export class TableView {
         st.calendarPage,
         s.calendarStatus,
         s.isNoMoreMoves,
+        st.videoStatus,
         Math.ceil(s.timeLeft),
         s.movesLeft,
         rentSec,
@@ -2074,7 +2078,7 @@ export class TableView {
             ? '继续游戏'
             : '开始游戏'
           : st.snap.mode === GameMode.MainCampaign
-            ? this.prompt(st.snap) || '发币'
+            ? this.prompt(st.snap) || (st.snap.mixedDeals ? '混色发币' : '发币')
             : '',
         this.dealPressPos,
         shakeX,
@@ -2211,7 +2215,7 @@ export class TableView {
 
     // 8. Drawer Modal (smooth spring scale+fade!) & Toast Banner
     if (refresh) {
-      if (st.purchase) this.enamel.confirm(L, st.purchase);
+      if (st.purchase) this.enamel.confirm(L, st);
       if (this.drawerBlend > 0.01) {
         this.enamel.drawer(L, st, this.drawerBlend, st.drawerOpen ? st.drawerTab : this.lastDrawerTab);
       }
@@ -3648,7 +3652,8 @@ export class TableView {
         const { x, y, s, hit } = toolSeat(L, i, lift, press);
         const count = snap.boosterCounts[type] ?? 0;
         if (!this.toolReason.has(type)) this.toolReason.set(type, boosterBlock(snap, type));
-        const disabled = !!this.toolReason.get(type) || (!count && snap.gold < boosterPrice(type));
+        const refill = snap.canRefill && st.videoStatus !== 'off';
+        const disabled = !!this.toolReason.get(type) || (!count && snap.gold < boosterPrice(type) && !refill);
         this.table.hardware.key(type, x, y, s, lift, press, disabled);
         this.enamel.inventory(x, y, s, count, disabled);
         if (interactive) this.addHit('booster', hit.x, hit.y, hit.w, hit.h, type);
@@ -3828,10 +3833,17 @@ export class TableView {
     const time = s.calendarStatus === 'lost_time';
     const last = s.calendarIndex === CALENDAR_LEVELS.length;
     const cfg = GAME_CONFIG.singleLevel;
+    const stock = s.boosterCounts[BoosterType.RentSlot];
+    const price = boosterPrice(BoosterType.RentSlot);
+    const tool = s.canRentToContinue && stock > 0;
+    const video = s.canRentToContinue && !tool && st.videoStatus !== 'off';
+    const gold = s.canRentToContinue && !tool && s.gold >= price;
+    const rescue = tool || video || gold;
+    const duration = GAME_CONFIG.mechanics.rentSlot.rentDuration;
     const mx = L.W * 0.5,
       my = L.H * 0.5;
     const w = Math.min(L.W - 42, 320),
-      h = 268;
+      h = video && gold ? 324 : 268;
     const left = mx - w * 0.5 + 20,
       top = my - h * 0.5,
       inner = w - 40;
@@ -3865,6 +3877,10 @@ export class TableView {
     c.fillText(
       won
         ? '日历进度   ' + count + ' / ' + CALENDAR_LEVELS.length
+        : rescue
+          ? video && st.videoStatus === 'error' ? '广告暂时无法播放'
+            : video && st.videoStatus === 'cancelled' ? '广告未播完，请重试'
+            : '保留当前盘面，借用一个空槽 ' + duration + ' 秒'
         : !cal
           ? '从本关最近的检查点重新开始'
           : '保留当前盘面，继续挑战',
@@ -3885,19 +3901,18 @@ export class TableView {
       this.enamel.choice(x, y, bw, bh, label, accent);
       if (blend > 0.87) this.addHit(id, mx + (x - mx) * scale, my + (y - my) * scale, bw * scale, bh * scale);
     };
-    button(
-      primary,
-      won ? 'cal_next' : !cal ? 'btn_checkpoint_retry' : 'cal_revive',
-      left,
-      top + 123,
-      inner,
-      52,
-      true,
-    );
-    if (cal) {
+    if (rescue) {
+      if (tool) button('使用租槽  ·  剩余 ' + stock + ' 次', 'rescue_tool', left, top + 123, inner, 52, true);
+      if (video) button(st.videoStatus === 'playing' ? '广告加载中' : '看完广告借槽 ' + duration + ' 秒',
+        'rescue_video', left, top + 123, inner, 52, true);
+      if (gold) button(price + ' 金币借槽', 'rescue_gold', left, top + (video ? 186 : 123), inner, video ? 44 : 52, !video);
+    } else {
+      button(primary, won ? 'cal_next' : !cal ? 'btn_checkpoint_retry' : 'cal_revive', left, top + 123, inner, 52, true);
+    }
+    if (cal || rescue) {
       const half = (inner - 10) * 0.5;
-      button('重新挑战', 'btn_restart', left, top + 194, half, 46);
-      button('返回首页', 'go_lobby', left + half + 10, top + 194, half, 46);
+      button(cal ? '重新挑战' : '免费重试', 'btn_restart', left, top + h - 74, half, 46);
+      button('返回首页', 'go_lobby', left + half + 10, top + h - 74, half, 46);
     } else button('返回首页', 'go_lobby', left, top + 194, inner, 46);
     c.restore();
   }

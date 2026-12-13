@@ -171,6 +171,7 @@ describe('Temporary slots', () => {
 
   it('opens the displayed slot, extends that lease, then restores the new frontier', () => {
     const g = game();
+    g.boosterCounts[Tool.RentSlot] = 2;
     const target = rentTarget(g.slots)!;
     expect(target.index).toBe(6);
     expect(g.tapSlot(5)).toBe(true);
@@ -207,6 +208,7 @@ describe('Temporary slots', () => {
 
   it('falls back to the last purchaseable slot and refuses a purchase on a fully open board', () => {
     const g = game();
+    g.gold = boosterPrice(Tool.RentSlot);
     g.slots.forEach((s) => {
       s.state = SlotState.Opened;
     });
@@ -218,6 +220,7 @@ describe('Temporary slots', () => {
     g.slots[14].state = SlotState.Purchaseable;
     expect(g.activateBooster(Tool.RentSlot)).toBe(true);
     expect(g.slots[14].state).toBe(SlotState.RentOpened);
+    expect(g.gold).toBe(0);
     g.tick(60);
     expect(g.slots[14].state).toBe(SlotState.Purchaseable);
   });

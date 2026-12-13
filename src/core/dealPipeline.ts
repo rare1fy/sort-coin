@@ -1,13 +1,14 @@
-// Exact Deal Pipeline & All 10 Mechanic Dealers verified verbatim from `libil2cpp.so`.
+// Deal pipeline and mechanic dealers.
 // Priority order 0..9: Cage -> Curtain -> Trunk -> Box -> Frozen -> Tied -> Puzzle -> Hidden -> Rainbow -> SlotTag.
 
 import { GAME_CONFIG } from './data/configData';
 import {
   applyDealModifiers,
+  DealDifficultyMode,
   DealDifficultyModifier,
   evaluateDealDifficulty,
+  openingPressure,
   selectDealModifiers,
-  type DealDifficultyMode,
   type DealModBoardSlotSnapshot,
   type PlannedDealPack,
 } from './dealDifficulty';
@@ -475,6 +476,11 @@ export function executePocketSortDeal(ctx: DealExecutionContext): DealResult {
     cleanWinsInRow: ctx.cleanWinsInRow,
     boardFullness,
   });
+  if (stage.opening && diffState.mode !== DealDifficultyMode.Easier) {
+    const pressure = openingPressure(stage.opening.pressure, ctx.lossCount, boardFullness);
+    diffState.mode = pressure ? DealDifficultyMode.Harder : DealDifficultyMode.None;
+    diffState.iterator = pressure;
+  }
   const activeModifiers = selectDealModifiers(diffState);
   const areMechanicsAllowed = !activeModifiers.includes(DealDifficultyModifier.DisableMechanics);
 
@@ -542,6 +548,9 @@ export function executePocketSortDeal(ctx: DealExecutionContext): DealResult {
   shuffleDealSlots(shuffledOrder, random, 2);
   const slotsToFill = getSlotsToFillCount(shuffledOrder.length);
   const slotsInDealOrder = shuffledOrder.slice(0, slotsToFill);
+  // Short deals used to start at tier one every time, starving higher tiers
+  // when only a few stacks had space. Rotate the start of the pool instead.
+  const offset = stage.opening && slotsToFill < tierPool.tiersCount ? random.rangeInt(0, tierPool.tiersCount) : 0;
 
   // Virtual free space & planned regular packs
   const virtualCount = new Map<number, number>();
@@ -774,8 +783,11 @@ export function executePocketSortDeal(ctx: DealExecutionContext): DealResult {
     }
 
     if (!handledByMechanic && (reservedUnderStack.get(slotIndex) ?? 0) <= 0) {
-      const tier = getTierFromPool(tierPool, orderIdx);
-      const count = applyTierLimits(rolledCount, tier, tierPool.lastOpenedTier);
+      const tier = getTierFromPool(tierPool, orderIdx + offset);
+      // Keep the goal within reach without dispensing a new tier directly.
+      const count = stage.opening
+        ? Math.min(rolledCount, tier === lastOpenedTier ? 2 : tier === lastOpenedTier - 1 ? 4 : 5)
+        : applyTierLimits(rolledCount, tier, tierPool.lastOpenedTier);
       if (count >= 1) {
         plannedPacks.push({ slotIndex, tier, count, isLocked: false });
         virtualCount.set(slotIndex, (virtualCount.get(slotIndex) ?? 0) + count);

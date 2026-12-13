@@ -1,4 +1,4 @@
-// Exact `MoveHintLogic`, `MoveHintSystem` fallback, and `NoMoreMovesSystem` verified verbatim from `libil2cpp.so`.
+// Slot restrictions and ranked move hints.
 
 import { GAME_CONFIG } from './data/configData';
 import {
@@ -220,82 +220,4 @@ export function findBestMoveHint(
   }
 
   return { kind: 'none', sourceSlot: -1, targetSlot: -1 };
-}
-
-function canAnyEdgeCoinEnterSlot(slots: readonly SlotModel[], targetIdx: number): boolean {
-  const target = slots[targetIdx];
-  for (let i = 0; i < slots.length; i++) {
-    if (i === targetIdx) continue;
-    const s = slots[i];
-    if (!isSlotActive(s) || s.coins.length === 0) continue;
-    const top = s.coins[s.coins.length - 1];
-    if (isCoinAllowedInSlot(target, top.type, top.tier)) return true;
-  }
-  return false;
-}
-
-/**
- * Exact `NoMoreMovesSystem.CheckConditions` (returns `true` if player is NOT stuck).
- */
-export function hasAnyAvailableAction(
-  slots: readonly SlotModel[],
-  isMergeReadyFn: (slot: SlotModel) => boolean,
-  allowDealThreshold = true,
-): boolean {
-  // 1. Any MergeReadySlot
-  for (const s of slots) {
-    if (isSlotActive(s) && isMergeReadyFn(s)) return true;
-  }
-
-  // 2. Board fullness < 0.95 (room to deal in Main mode)
-  if (allowDealThreshold && getBoardFullness(slots) < 0.95) {
-    return true;
-  }
-
-  // 3. Any empty active slot (including RentOpened) that can receive at least one edge coin
-  for (let i = 0; i < slots.length; i++) {
-    const s = slots[i];
-    if (isSlotActive(s) && s.coins.length === 0) {
-      if (!s.slotTag || canAnyEdgeCoinEnterSlot(slots, i)) return true;
-    }
-  }
-
-  // 4. Pairwise top-bundle move check across all active slots (including RentOpened)
-  const activeIndices: number[] = [];
-  const packsMap = new Map<number, CoinBundleInfo[]>();
-  for (let i = 0; i < slots.length; i++) {
-    if (isSlotActive(slots[i]) && slots[i].coins.length > 0) {
-      activeIndices.push(i);
-      packsMap.set(i, getAllCoinBundleInfos(slots[i]));
-    }
-  }
-
-  for (const i of activeIndices) {
-    const packsI = packsMap.get(i)!;
-    const topI = packsI[packsI.length - 1];
-    const freeSpaceI = COINS_PER_SLOT_CAPACITY - slots[i].coins.length;
-
-    for (const j of activeIndices) {
-      if (i === j) continue;
-      const packsJ = packsMap.get(j)!;
-      const topJ = packsJ[packsJ.length - 1];
-
-      if (!isCoinAllowedInSlot(slots[i], topJ.coinType, topJ.coinTier)) continue;
-
-      const matches =
-        (topI.coinTier === topJ.coinTier &&
-          topI.coinType === topJ.coinType &&
-          !topI.isLocked &&
-          !topJ.isLocked) ||
-        topI.coinType === CoinType.Rainbow ||
-        topJ.coinType === CoinType.Rainbow;
-      if (!matches) continue;
-
-      if (freeSpaceI > 0 && (topJ.count <= freeSpaceI || packsJ.length < 2)) {
-        return true;
-      }
-    }
-  }
-
-  return false;
 }
