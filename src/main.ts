@@ -57,7 +57,7 @@ function bootstrap(): void {
   const saveSlot = new SaveSlot(plat, SAVE_KEY);
   const saved = saveSlot.load<StoredSave>();
   let showTitle = GM || !!saved?.progress;
-  if (saved) audio.restore(saved);
+  audio.startSession(saved);
   if (typeof saved?.vibration === 'boolean') VIBE.on = saved.vibration;
   if (saved?.progress) engine.importProgress(saved.progress);
   let journal = readJournal(saved?.journal, engine.lastOpenedTier, engine.completedCalendars);

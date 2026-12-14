@@ -1,6 +1,6 @@
 // Dry close-mic transients, recorded tails and an independently controllable room.
 import { Ambience, crossfade, whenAudioIdle } from './ambience';
-import { isRoom, isScene, isVolume, type AmbienceScene, type Scene, type RoomStatus, type RoomVolume } from './scenes';
+import { isRoom, isScene, isVolume, sceneIds, type AmbienceScene, type Scene, type RoomStatus, type RoomVolume } from './scenes';
 import { makeFoley, type FoleyKind } from './foley';
 import { SFX_BASE64 } from '../assets/sfxData';
 import { G } from '../platform/index';
@@ -126,6 +126,15 @@ export class MintAudio {
   get preferences() {
     return { muted: this._muted, effects: this.effectsOn, scene: this.selectedRoom,
       roomVolume: this.level, lastScene: this.lastScene };
+  }
+
+  // Draw once on launch. Restoring a GM profile or resuming a hidden page
+  // should always bring back the exact mix the player was listening to.
+  startSession(saved?: SoundPreferences, random = Math.random) {
+    if (saved?.muted === true || saved?.scene === 'off') return this.restore(saved);
+    const choices = sceneIds.filter(id => id !== saved?.scene);
+    const scene = choices[Math.floor(random() * choices.length)];
+    this.restore({ ...saved, muted: false, scene });
   }
 
   restore(p: SoundPreferences) {

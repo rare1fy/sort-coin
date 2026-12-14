@@ -198,12 +198,15 @@ export function roomPicker(p: Paint, hit: Hit, x: number, y: number, w: number,
     hit('btn_scene', bx, by - 2, cell, 46, id);
   }
   const stride = (w - 44) / 4;
-  p.text('音量', x + 18, y + 396, 16, ivory);
+  const volumeY = y + 388;
+  p.text('音量', x + 18, volumeY, 16, ivory);
   for (const [i, label] of ['关', '轻柔', '标准', '饱满'].entries()) {
     const bx = x + 44 + i * stride;
     const on = i === (scene === 'off' ? 0 : st.roomVolume ?? 2);
-    button(c, bx + 2, y + 378, stride - 4, 36, on ? 'jade' : 'ivory');
-    p.text(label, bx + stride / 2, y + 396, 15, on ? gold : ink, stride - 12);
-    hit(i ? 'btn_room_volume' : 'btn_scene', bx, y + 372, stride, 48, i || 'off');
+    button(c, bx + 2, volumeY - 18, stride - 4, 36, on ? 'jade' : 'ivory');
+    p.text(label, bx + stride / 2, volumeY, 15, on ? gold : ink, stride - 12);
+    hit(i ? 'btn_room_volume' : 'btn_scene', bx, volumeY - 23, stride, 46, i || 'off');
   }
+  p.text(scene === 'off' ? '下次打开游戏仍会关闭环境音' : '每次打开游戏随机播放，可随时切换',
+    x + w / 2, y + 420, 13, gold, w);
 }

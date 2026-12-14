@@ -8,6 +8,53 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('Ambience on launch', () => {
+  it('gives every scene an equal slot except the last one heard', () => {
+    const audio = new MintAudio();
+    for (const previous of [undefined, ...sceneIds]) {
+      const choices = sceneIds.filter(id => id !== previous);
+      const draws = choices.map((_, i) => {
+        audio.startSession(previous && { muted: false, scene: previous }, () => (i + 0.5) / choices.length);
+        return audio.scene;
+      });
+      expect(draws).toEqual(choices);
+    }
+  });
+
+  it('keeps manual choices through pauses and profile restores, then rerolls only the scene', () => {
+    const audio = new MintAudio();
+    const random = vi.fn(() => 0);
+    audio.startSession({ muted: false, effects: false, roomVolume: 1 }, random);
+    audio.chooseScene('train');
+    const saved = audio.preferences;
+    audio.setVisible(false);
+    audio.setVisible(true);
+    expect(audio.scene).toBe('train');
+    audio.chooseScene('fire');
+    audio.restore(saved);
+    expect(audio.preferences).toEqual(saved);
+    expect(random).toHaveBeenCalledTimes(1);
+    audio.startSession(saved, random);
+    expect(audio.preferences).toEqual({ muted: false, effects: false, roomVolume: 1, scene: 'rain', lastScene: 'rain' });
+    expect(saved.scene).toBe('train');
+  });
+
+  it('leaves a muted mix or a disabled ambience off and remembers its previous scene', () => {
+    const audio = new MintAudio();
+    const random = vi.fn(() => 0);
+    audio.startSession({ muted: true, scene: 'train', roomVolume: 3 }, random);
+    expect(audio.scene).toBe('off');
+    audio.muted = false;
+    expect([audio.scene, audio.roomVolume]).toEqual(['train', 3]);
+    audio.chooseScene('off');
+    audio.startSession(audio.preferences, random);
+    expect([audio.scene, audio.effects]).toEqual(['off', true]);
+    audio.chooseVolume(2);
+    expect(audio.scene).toBe('train');
+    expect(random).not.toHaveBeenCalled();
+  });
+});
+
 describe('Sound feedback on mini-game hosts', () => {
   it('keeps cold sounds audible without synthesizing complete takes on a touch or during the camera move', () => {
     vi.useFakeTimers();
