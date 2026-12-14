@@ -1,8 +1,10 @@
 import * as T from 'three';
 import { HAS_DOM, makeCanvas } from '../../platform';
-import { DISTANCE, PITCH, slotX, slotY, cos, sin, perspective, unproject, type EnamelLayout } from './layout';
-import { tray, lid, plunger } from './model';
-import { Lid, glassShell } from './ornaments';
+import { Showcase } from './showcase';
+import { DISTANCE, FOOT, PITCH, slotX, slotY, cos, sin, perspective, unproject, type EnamelLayout } from './layout';
+import { tray, lid, badge, plunger } from './model';
+import { Lid, glassShell, timerInsert, badgeMotion } from './ornaments';
+import { lidPose, PANEL_DEPTH, PANEL_HALF } from './hinge';
 import { grainMap, material, felt, glassMaterial } from './surface';
 import { CoinBatch, giltText } from './coins';
 import { Sparks } from './sparks';
@@ -28,6 +30,9 @@ function flatLayer(map: T.Texture) {
 export class EnamelTable {
   private renderer: T.WebGLRenderer;
   private scene = new T.Scene();
+  readonly showcase = new Showcase();
+  private readonly controls = new T.Scene();
+  private readonly footprint = new T.Matrix4();
   private camera = new T.PerspectiveCamera(45, 1, 3, 36);
   private grain = grainMap();
   private floor = felt(this.grain);
@@ -41,13 +46,25 @@ export class EnamelTable {
     [Lid.Star]: lid(Lid.Star),
   };
   private locks = new T.InstancedMesh(this.covers[Lid.Lock], this.finish, 15);
-  private glass = glassShell();
+  private badges = {
+    [Lid.Crown]: badge(Lid.Crown),
+    [Lid.Hourglass]: badge(Lid.Hourglass),
+    [Lid.Star]: badge(Lid.Star),
+  };
+  private lidShadows: Float32Array = this.finish.uniforms.lidShadows.value;
+  set lidClock(seconds: number) {
+    this.finish.uniforms.lidClock.value = seconds;
+    this.lidShadows.fill(0);
+  }
+  private glass = timerInsert(glassShell());
   private crystal = glassMaterial();
   private lids = Array.from({ length: 15 }, () => {
     const wood = new T.Mesh(this.covers[Lid.Lock], this.finish);
+    const emblem = new T.Mesh(this.badges[Lid.Crown], this.finish);
     const shell = new T.Mesh(this.glass, this.crystal);
-    wood.add(shell);
-    return { wood, shell, kind: Lid.Lock as Lid, instanced: false };
+    wood.add(emblem);
+    emblem.add(shell);
+    return { wood, emblem, shell, kind: Lid.Lock as Lid, instanced: false };
   });
   private base = new T.Mesh(plunger(false), this.finish);
   private cap = new T.Mesh(plunger(true), this.finish);
@@ -108,7 +125,9 @@ export class EnamelTable {
     cloth.frustumCulled = false;
     // Depth-reject concealed felt pixels beneath the board and keys.
     cloth.renderOrder = 5;
-    this.scene.add(cloth, this.board, this.cap, this.base);
+    this.scene.add(cloth, this.board);
+    // Keep the physical plunger at thumb height while the camera orbits the case.
+    this.controls.add(this.cap, this.base);
     // Closed locks are the most common cover. Share their draw call while
     // keeping the individual hinge matrices and hit-state for every well.
     this.locks.frustumCulled = false;
@@ -246,6 +265,7 @@ export class EnamelTable {
     if (this.uploadHud) this.ctx.clearRect(0, 0, L.W, L.H);
     if (this.uploadShade) this.shade.clearRect(0, 0, L.W, L.H);
     this.hardware.begin(L, this.uploadHud);
+    if (this.showcase.shown) this.showcase.frame(L);
     this.sparks.begin(L.W, L.H);
     this.floor.uniforms.rack.value.w = 0;
     this.batch.begin();
@@ -263,10 +283,10 @@ export class EnamelTable {
     if (this.label !== button && button) this.drawLabel(button);
   }
 
-  goals(g: GoalSeat, zoom: number) {
+  goals(g: GoalSeat, zoom: number, dockY = this.L.dockY) {
     const L = this.L,
       pos = toolSeat(L, 3, 0, 0);
-    this.floor.uniforms.rack.value.set(L.W / 2, pos.y, pos.x - L.W / 2, pos.s);
+    this.floor.uniforms.rack.value.set(L.W / 2, pos.y + dockY - L.dockY, pos.x - L.W / 2, pos.s);
     this.floor.uniforms.plaque.value.set(L.W / 2, g.y, g.size * zoom, g.width);
     this.hardware.goals(g, zoom);
   }
@@ -281,19 +301,37 @@ export class EnamelTable {
   }
 
   cover(i: number, kind: Lid, shake = 0, u = 0) {
-    const { wood: m, shell } = this.lids[i];
-    this.lids[i].kind = kind;
+    const part = this.lids[i];
+    const { wood: m, emblem, shell } = part;
+    part.kind = kind;
+    if (u >= 1) {
+      part.instanced = m.visible = false;
+      return;
+    }
     m.geometry = this.covers[kind];
-    shell.visible = kind === Lid.Hourglass;
-    m.visible = true;
-    m.position.set(slotX(i) + shake / this.L.scale, slotY(i) + u * 0.75, 1.12 * u);
-    m.rotation.x = u * 1.15;
-    m.scale.setScalar(1 - u * u);
-    this.lids[i].instanced = kind === Lid.Lock;
+    if (u > 0 || shake) {
+      const a = lidPose(i, u, shake * 0.026);
+      m.position.set(slotX(i) + a.x, slotY(i), a.z);
+      m.rotation.y = a.angle;
+      // Project the moving plate into its own velvet lining along the key light.
+      const j = 4 * i;
+      this.lidShadows[j] = a.x - 0.5 * PANEL_DEPTH * a.sin;
+      this.lidShadows[j + 1] = PANEL_HALF * Math.abs(a.cos - 0.57 * a.sin) + 0.055;
+      this.lidShadows[j + 2] = a.z - 0.5 * PANEL_DEPTH * a.cos;
+      this.lidShadows[j + 3] = (1 - a.sink) * Math.abs(a.sin);
+    } else {
+      m.position.set(slotX(i), slotY(i), 0);
+      m.rotation.y = 0;
+    }
+    part.instanced = kind === Lid.Lock;
+    m.visible = !part.instanced;
     if (kind === Lid.Lock) {
-      m.visible = false;
       m.updateMatrix();
       this.locks.setMatrixAt(this.locks.count++, m.matrix);
+    } else {
+      emblem.geometry = this.badges[kind];
+      shell.visible = kind === Lid.Hourglass;
+      badgeMotion(emblem, kind, this.finish.uniforms.lidClock.value, u);
     }
   }
 
@@ -305,7 +343,20 @@ export class EnamelTable {
     if (this.locks.visible) this.locks.instanceMatrix.needsUpdate = true;
     this.batch.flush();
     // The tray, lining, lids and all coins share one depth buffer.
-    r.render(this.scene, this.camera);
+    const camera = this.showcase.shown ? this.showcase.camera : this.camera;
+    camera.updateMatrixWorld();
+    this.board.updateMatrixWorld();
+    // Inverse homography of the table's foot plane keeps both the penumbra
+    // and the tight contact shadow registered throughout the move.
+    const a = this.footprint.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+      .multiply(this.board.matrixWorld).elements;
+    this.floor.uniforms.footUV.value.set(
+      a[0], a[4], a[12] - FOOT * a[8],
+      a[1], a[5], a[13] - FOOT * a[9],
+      a[3], a[7], a[15] - FOOT * a[11],
+    ).invert();
+    r.render(this.scene, camera);
+    if (this.base.visible) r.render(this.controls, this.camera);
     if (this.uploadHud) this.hud.needsUpdate = true;
     r.render(this.overlay, this.camera);
   }

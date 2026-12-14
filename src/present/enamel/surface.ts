@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { Lid, Inlay } from './ornaments';
 import { Finish } from './model';
-import { DISTANCE, FOOT, HEIGHT, LENGTH, cos, sin } from './layout';
+import { HEIGHT, LENGTH, DEPTH, WELL } from './layout';
 
 // A repeatable fine-grain noise field shared by the maple, felt and metal.
 // Mipmaps filter the fine texture on small screens.
@@ -71,6 +71,7 @@ export function felt(grain: T.Texture) {
       grain: { value: grain },
       screen: { value: new T.Vector2() },
       board: { value: new T.Vector4() },
+      footUV: { value: new T.Matrix3() },
       button: { value: new T.Vector4() },
       rack: { value: new T.Vector4() },
       plaque: { value: new T.Vector4() },
@@ -89,6 +90,7 @@ export function felt(grain: T.Texture) {
     varying vec2 uv0;
     uniform vec2 screen;
     uniform vec4 board,button,rack,plaque;
+    uniform mat3 footUV;
     void main() {
       vec2 p=uv0*screen;
       vec2 q=(p-board.xy)/board.z;
@@ -103,8 +105,8 @@ export function felt(grain: T.Texture) {
       vec3 col=vec3(.074,.281,.254)*m + vec3(.39,.398,.255)*sun*(.91+.26*speck);
       col+=vec3(.11,.15,.115)*band(diag-.68,.34);
       // Project the felt onto the plane beneath the feet of the box.
-      q.y=(q.y - ${FOOT * sin} + q.y*${(FOOT * cos) / DISTANCE})/(${cos} + q.y*${sin / DISTANCE});
-      q.x*=1.+q.y*-${sin / DISTANCE}+${(FOOT * cos) / DISTANCE};
+      vec3 ground=footUV*vec3(uv0.x*2.-1.,1.-uv0.y*2.,1.);
+      q=ground.xy*vec2(1.,-1.)/max(.0001,ground.z);
       float sd=box(q-vec2(.20,.23),vec2(2.775,${HEIGHT / 2}),.37);
       col*=.70+.30*smoothstep(-.15,.76,sd);
       float contact=box(q-vec2(.02,.0),vec2(2.72,${HEIGHT / 2 - 0.07}),.34);
@@ -158,21 +160,33 @@ export function glassMaterial() {
 export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
   return new T.ShaderMaterial({
     side: T.DoubleSide,
-    uniforms: { shade: { value: shade }, grain: { value: grain }, label: { value: label }, press: { value: 0 } },
+    uniforms: {
+      shade: { value: shade }, grain: { value: grain }, label: { value: label }, press: { value: 0 },
+      lidClock: { value: 0 }, lidShadows: { value: new Float32Array(15 * 4) },
+    },
     vertexShader: `
     varying vec3 clipPos;
     attribute vec4 info;
     varying vec4 data;
+    uniform vec4 lidShadows[15];
+    varying vec4 shutter;
     varying vec3 p,n,v;
     void main() {
       data=info;
+      shutter=vec4(0.);
+      if (abs(info.x-${Finish.Velvet}.)<.5) shutter=lidShadows[int(info.y+.5)];
       p=position;
       mat4 model=modelMatrix;
       #ifdef USE_INSTANCING
         model=modelMatrix*instanceMatrix;
       #endif
       n=normalize(mat3(model)*normal);
-      vec4 w=model*vec4(position,1.);
+      // The sprung lining drops clear of the blade, then follows it back
+      // up from below. Its perimeter stays inside the maple walls.
+      vec3 local=position;
+      if(shutter.w>0.) local.z=mix(local.z,${0.025 - DEPTH},min(1.,1.22*shutter.w));
+      vec4 w=model*vec4(local,1.);
+      if(abs(info.x-${Finish.Velvet}.)>.5) shutter.x=w.z;
       v=cameraPosition-w.xyz;
       gl_Position=projectionMatrix*viewMatrix*w;
       clipPos=gl_Position.xyw;
@@ -184,6 +198,8 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
     ${windowLight}
     varying vec4 data;
     uniform float press;
+    uniform float lidClock;
+    varying vec4 shutter;
     uniform sampler2D label,shade;
     vec3 maple(vec3 N,float grainDir) {
       vec2 g=mix(p.yx,p.xy,grainDir);
@@ -230,6 +246,11 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
           col=ink*(.65+.55*l+.13*bounce);
           col+=vec3(.84,.91,.96)*(.58*h+.18*stripe+.24*edge);
         }
+        // A narrow softbox reflection passes over the metal only briefly.
+        float phase=fract(lidClock*.211+.19+.059*v.x);
+        float stripeX=p.x+.38*(p.y-.3)-mix(-.72,.72,phase*3.9);
+        float gleam=.12*band(stripeX,.21)+.35*band(stripeX,.061);
+        if(data.y<${Inlay.Sand}.-.5) col+=vec3(.9,.80,.62)*gleam*(.45+.55*max(0.,N.z));
         col*=.64+.36*smoothstep(.014,.091,p.z);
       } else if(kind<.5) {
         col=maple(N,step(abs(p.y),${HEIGHT / 2 - 0.22}));
@@ -282,6 +303,12 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
         lit*=.27+.73*ao;
         lit*=.37+.63*smoothstep(.01,.45,1.95-y);
         col=vec3(.006,.028,.034)+vec3(.053,.278,.247)*lit;
+        if(shutter.w>0.) {
+          float rise=max(.0,shutter.z-p.z);
+          float dist=abs(${WELL}*uv.x-shutter.x-.57*rise)-shutter.y;
+          float blur=.052+.17*rise;
+          col*=1.-.54*shutter.w*(1.-smoothstep(-blur,blur,dist));
+        }
       } else if(kind<3.5) {
         col=vec3(.095,.037,.016);
       } else if(kind<4.5) {
@@ -309,7 +336,14 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
         col*=1.-.24*band(d,.014);
         col+=.127*band(d+.017,.011);
         col*=.80+.20*smoothstep(.0,.08,p.z+.055);
-        if(data.y<${Lid.Crown}.-.5) {
+        if(data.y<.5) {
+          // Walnut recess and the two screw seats on the underside.
+          col*=vec3(.82,.65,.49);
+          col+=vec3(.19,.10,.046)*band(d,.028);
+          float pin=length(vec2(p.x,abs(p.y)-.97));
+          col+=vec3(.34,.24,.11)*band(pin-.045,.018);
+          col*=1.-.47*(1.-smoothstep(.015,.04,pin));
+        } else if(data.y<${Lid.Crown}.-.5) {
           // Brushed brass lock: body shadow and two arcs engraved in the lid.
           float b=box(p.xy-vec2(.046,-.13),vec2(.204,.153),.056);
           col*=.45+.55*smoothstep(-.036,.073,b);
@@ -338,6 +372,12 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
       }
       // Roll off the brightest wood grain without bleaching the bevels.
       if(kind<.5 || abs(kind-5.)<.5) keyLight=min(1.03,keyLight);
+      // As the shutter descends beneath the rim, its materials lose the key
+      // light and pick up the same cool bounce as the suede. Keep it opaque.
+      if(abs(kind-${Finish.Cover}.)<.5 || kind>${Finish.Lock}.-.5 || data.y<-.5) {
+        float depth=smoothstep(.025,.67,-shutter.x);
+        col=mix(col,vec3(.024,.135,.123)+col*vec3(.08,.18,.17),depth);
+      }
       col*=mix(vec3(1.),vec3(keyLight),vec3(.85,.97,1.08));
       vec4 shading=texture2D(shade,.5+.5*clipPos.xy/clipPos.z);
       col=mix(col,shading.rgb,shading.a);

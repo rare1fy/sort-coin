@@ -66,7 +66,7 @@ export class Preview {
       if (this.calendar) engine.startCalendarLevel(this.day);
       else engine.startMainCampaign('full', firstStage('full', this.main));
     }
-    return { ...current, engine, journal, showTitle: action === 'fresh', dayResult: '' };
+    return { ...current, engine, journal, showTitle: false, dayResult: '' };
   }
 
   adjust(engine: PocketSortEngine, action: 'gm_gold' | 'gm_tools' | 'gm_no_gold' | 'gm_no_tools') {

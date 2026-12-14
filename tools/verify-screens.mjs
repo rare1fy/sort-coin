@@ -46,6 +46,9 @@ const url = `http://127.0.0.1:${port}/`;
 const actions = [
   { waitFor: 'Boolean(window.__POCKET_SORT_QA__ && window.__POCKET_SORT_QA__.isReady())', ms: 15000 },
   { wait: 700 },
+  { shot: '00_first_play' },
+  { eval: 'window.__POCKET_SORT_QA__.goLobby()' },
+  { wait: 350 },
   { shot: '01_title' },
 
   // Enter Main Campaign Board 0 (Bottom row 0..4 opened, 10 grooves clearly visible, physical 3-layer Deal button!)

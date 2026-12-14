@@ -1,5 +1,6 @@
 import * as T from 'three';
-import { Lid, ornament } from './ornaments';
+import { Lid, ornament, timerInsert } from './ornaments';
+import { PANEL_DEPTH, PANEL_END, PANEL_HALF, PIN_Z } from './hinge';
 import { WIDTH, HEIGHT, DEPTH, WELL, LENGTH, liningZ, slotX, slotY } from './layout';
 
 export const enum Finish {
@@ -165,8 +166,7 @@ export class Parts {
     this.slab(0, -HEIGHT / 2 - 0.09, 0.28, 0.095, 0.045, -0.202, 0.216, 0.03, Finish.Gold);
   }
 
-  // Bake solid fittings into the lid so an entire decorated cover still
-  // shares one draw call, including during the hinge animation.
+  // Combine all solid fittings carried by the same moving part.
   mount(g: T.BufferGeometry, finish: Finish, tag = 0) {
     const p = g.getAttribute('position'),
       n = g.getAttribute('normal');
@@ -199,15 +199,37 @@ export function tray() {
 
 export function lid(kind: Lid) {
   const m = new Parts();
-  m.slab(0, 0, WELL - 0.04, LENGTH - 0.04, 0.197, 0.013, 0.125, 0.058, Finish.Cover, kind);
+  const w = PANEL_HALF * 2, h = PANEL_END * 2, r = 0.197, bevel = 0.058;
+  m.slab(0, 0, w, h, r, PIN_Z, PANEL_DEPTH, bevel, Finish.Cover, kind);
+  // A slab normally rests on a surface. Here its lower bevel needs its own
+  // outward-facing maple back, with neither keyhole nor top-side contact AO.
+  const lip = bevel * 0.6, first = m.faces.length;
+  m.rim(0, 0, w - 2 * lip, h - 2 * lip, r - lip, [[0, PIN_Z - PANEL_DEPTH, Math.PI]], Finish.Cover, 0);
+  for (let i = first; i < m.faces.length; i += 3) {
+    const a = m.faces[i];
+    m.faces[i] = m.faces[i + 1];
+    m.faces[i + 1] = a;
+  }
+  for (const sign of [-1, 1]) {
+    const pin = (offset: number, radius: number, length: number) =>
+      new T.CylinderGeometry(radius, radius, length, 12)
+        .translate(0, sign * (PANEL_END - offset), PIN_Z);
+    m.mount(pin(0.04, 0.023, 0.116), Finish.Gold, -1);
+    m.mount(pin(0.063, 0.041, 0.069), Finish.Gold, -1);
+    m.mount(pin(0.063, 0.042, 0.011), Finish.Ebony);
+  }
   if (kind === Lid.Lock) {
     // Bent brass shackle, with the flat body sitting in front of the ends.
-    m.mount(new T.TorusGeometry(0.129, 0.034, 10, 30, Math.PI).translate(0, 0.119, 0.083), Finish.Gold);
-    for (const sign of [-1, 1]) m.slab(sign * 0.129, 0.061, 0.067, 0.133, 0.03, 0.113, 0.064, 0.018, Finish.Gold);
+    m.mount(new T.TorusGeometry(0.129, 0.034, 10, 30, Math.PI).translate(0, 0.119, 0.083), Finish.Gold, -1);
+    for (const sign of [-1, 1]) m.slab(sign * 0.129, 0.061, 0.067, 0.133, 0.03, 0.113, 0.064, 0.018, Finish.Gold, -1);
     m.slab(0, -0.063, 0.409, 0.302, 0.052, 0.155, 0.116, 0.027, Finish.Lock);
-  } else {
-    ornament(kind, (g, paint) => m.mount(g, Finish.Ornament, paint));
   }
+  return m.geometry();
+}
+
+export function badge(kind: Lid) {
+  const m = new Parts();
+  ornament(kind, (g, paint) => m.mount(kind === Lid.Hourglass ? timerInsert(g) : g, Finish.Ornament, paint));
   return m.geometry();
 }
 

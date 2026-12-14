@@ -7,6 +7,24 @@ export const enum Lid {
   Star,
 }
 
+// The hand-held timer is larger than the insert that fits between the rails.
+// Machine the caps and glass to the same fixed size when baking their meshes.
+export function timerInsert(g: T.BufferGeometry) {
+  const size = 0.94;
+  return g.scale(size, size, size).translate(0, 0.279 * (1 - size), 0);
+}
+
+// Animate the gold, sand and glass as a single assembly. Dampen the idle
+// motion as the shutter takes the weight, with locks kept completely steady.
+export function badgeMotion(object: T.Object3D, kind: Lid, clock: number, open: number) {
+  const phase = clock * 2.3 + kind * 2.17;
+  const rest = Math.max(0, 1 - 5 * open);
+  const wave = Math.sin(phase) * rest;
+  const lift = 0.5 * (1 + Math.sin(phase - 0.54)) * rest;
+  object.position.set(0, wave * 0.013, lift * 0.024);
+  object.rotation.set(0, 0.038 * wave, (kind === Lid.Hourglass ? 0.07 : 0.034) * wave);
+}
+
 export enum Inlay {
   Gold,
   Amber,

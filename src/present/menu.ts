@@ -697,14 +697,14 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
         ['租槽', '主线借槽 60 秒，到期清空后关闭'],
         ['撤销', '日历退回上一步，时间和道具不返还'],
       ] : [
-        ['彩虹', '移到普通币上，变成相同的号码'],
+        ['星星币', '叠到数字币上，就会变成相同号码'],
         ['问号', '移走前面的硬币，露出隐藏的号码'],
         ['绳结', '整组移动，凑齐同号硬币一起合成'],
         ['冰块', '在其他槽合成，按次数融冰或开箱'],
         ['帘幕', '合出帘上标明的硬币，次数够就打开'],
         ['牢笼', '让配对的钥匙露在最前面就能开锁'],
         ['其他', '同组拼图放一起，合成可逐段清除木桩'],
-        ['限号', '有标记的槽只放指定号码或彩虹币'],
+        ['限号', '有标记的槽只放指定号码或星星币'],
       ];
       const gap = (h - 197) / details.length;
       details.forEach(([name, desc], i) => {
@@ -805,7 +805,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     hit('open_journal', cx + 6, y + 180, half, 42);
     const streak = st.snap.winStreak;
     const prize = getCurrentWinStreakReward(streak);
-    const name = prize.type === WinStreakRewardType.RainbowCoin ? '彩虹币' :
+    const name = prize.type === WinStreakRewardType.RainbowCoin ? '星星币' :
       prize.type === WinStreakRewardType.HighTierCoin ? '高阶币' : '连胜奖励';
     const info = st.showTitle ? '进度自动保存在本机' : st.snap.mode === GameMode.CalendarSingle ?
       '可以随时回到日历继续挑战' : '发币前再合成 ' + (prize.merges - streak.mergesCount) + ' 次可获' + name;

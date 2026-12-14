@@ -19,6 +19,8 @@ import {
   type MoveHintResult,
 } from './core/types';
 import { Preview, type Profile } from './preview';
+import { CELEBRATION_SECONDS, CELEBRATION_EXIT, type Celebration } from './present/celebration';
+import { starCoach, type StarCue } from './present/starCoach';
 import { G, HAS_DOM, initPlatform, VIBE } from './platform/index';
 import { createRewardedVideo } from './platform/rewarded';
 import { toolNames } from './present/enamel/rack';
@@ -42,7 +44,9 @@ function bootstrap(): void {
   const playVideo = createRewardedVideo(plat.name);
   let videoStatus: VideoStatus = playVideo ? 'ready' : 'off';
 
-  let showTitle = true;
+  let celebration: Celebration | undefined;
+  let star: StarCue | null = null;
+  let starTime = 0;
   let drawerOpen = false;
   let drawerTab: DrawerTab = 'settings';
   let calendarPage = 0;
@@ -52,6 +56,7 @@ function bootstrap(): void {
 
   const saveSlot = new SaveSlot(plat, SAVE_KEY);
   const saved = saveSlot.load<StoredSave>();
+  let showTitle = GM || !!saved?.progress;
   if (typeof saved?.muted === 'boolean') audio.muted = saved.muted;
   if (typeof saved?.vibration === 'boolean') VIBE.on = saved.vibration;
   if (saved?.progress) engine.importProgress(saved.progress);
@@ -95,6 +100,14 @@ function bootstrap(): void {
   };
 
   const view = new TableView(plat.canvas);
+  let lastTick = -Infinity;
+  if (view.showcase) view.showcase.sound = (kind, tone, force) => {
+    audio.playFidget(kind, tone, force);
+    if (showTitle && kind !== 'felt' && force >= 0.8 && plat.now() - lastTick > 90) {
+      lastTick = plat.now();
+      plat.vibrate('light');
+    }
+  };
 
   // Wake real rounded Chinese webfont immediately for crisp Canvas2D & stamped coin numerals
   if (HAS_DOM && document.fonts?.load) {
@@ -138,24 +151,24 @@ function bootstrap(): void {
     }
   };
 
-  let promotion = '';
+  let cleared = 0;
+  let newBoard: number | undefined;
   let rewardGold = 0;
   view.onFinale = (kind) => {
     if (showTitle) return;
     if (kind === 'fail') audio.playError();
     else audio.playVictory();
     plat.vibrate('heavy');
+    toast = null;
     if (kind === 'level') {
-      showToast(
-        promotion || '进入第 ' + current.playerLevel + ' 关',
-        '+' + rewardGold + ' 金币   ·   ' + (current.mixedDeals ? '混色发币，先留空槽' :
-          nextStamp(journal).ready ? '藏币册有奖励可领' : '已到新检查点'),
-        '#ffe278',
-        1.85,
-      );
-    } else toast = null;
-    rewardGold = 0;
-    promotion = '';
+      idleTime = 0;
+      celebration = {
+        age: 0, level: cleared || current.playerLevel, nextLevel: current.playerLevel,
+        goal: current.goals.find(g => g.isRealCheckPoint) ?? current.goals[0], board: newBoard, rewardGold,
+      };
+    }
+    rewardGold = cleared = 0;
+    newBoard = undefined;
   };
 
   const handleEngineEvents = (events: GameEvent[]) => {
@@ -185,16 +198,16 @@ function bootstrap(): void {
         plat.vibrate('medium');
         if (!ev.auto) showToast('新币槽已开启', undefined, '#a2ffc9', 1.25);
       } else if (ev.type === 'level_up') {
-        promotion = '进入第 ' + ev.newLevel + ' 关';
+        cleared = Math.max(1, ev.newLevel - ev.levelsGained);
         rewardGold += ev.rewardGold;
       } else if (ev.type === 'board_change') {
-        promotion = '解锁第 ' + (ev.newBoardIndex + 1) + ' 个币盘';
+        newBoard = ev.newBoardIndex + 1;
         rewardGold += 350;
       } else if (ev.type === 'win_streak_reward') {
         audio.playSlotUnlock();
         const desc =
           ev.rewardType === WinStreakRewardType.RainbowCoin
-            ? '获得 1 枚彩虹币'
+            ? '获得 1 枚星星币'
             : ev.rewardType === WinStreakRewardType.HighTierCoin
               ? `获得 1 枚 ${ev.tier ?? ''} 号币`
               : `获得 ${ev.amount} 金币`;
@@ -253,13 +266,22 @@ function bootstrap(): void {
       lastTool = BoosterType.None;
       toast = null;
       idleTime = 0;
-      promotion = '';
-      rewardGold = 0;
+      cleared = rewardGold = 0;
+      newBoard = undefined;
+      celebration = undefined;
     }
     current = engine.getSnapshot();
+    const nextStar = !showTitle ? starCoach(current, star?.starUid) : null;
+    if (nextStar?.starUid !== star?.starUid || nextStar?.sourceSlot !== star?.sourceSlot ||
+        nextStar?.targetSlot !== star?.targetSlot || nextStar?.reveal !== star?.reveal) starTime = 0;
+    star = nextStar;
     if (current.mode === GameMode.MainCampaign) journal.highest = Math.max(journal.highest, current.lastOpenedTier);
     lease = current.slots.find((s) => s.state === SlotState.RentOpened);
     handleEngineEvents(events);
+    const resolved = events.find(ev => ev.type === 'rainbow_resolve');
+    if (resolved?.type === 'rainbow_resolve' && !events.some(ev => ev.type === 'level_up')) {
+      showToast('星星币变成了 ' + resolved.resolvedTier + ' 号币', '同号凑满十枚即可合成', '#ffe578', 1.55);
+    }
     view.setValidTargetSlots(validTargets(engine, current));
     view.sync(current, events);
     if (current.mode === GameMode.CalendarSingle && current.calendarStatus === 'playing' &&
@@ -311,8 +333,9 @@ function bootstrap(): void {
   // Initial sync
   syncAll();
 
+  const staging = () => !!(view.showcase?.moving || view.finishingLevel || celebration);
   const playable = () =>
-    !showTitle &&
+    !staging() && !showTitle &&
     !drawerOpen &&
     !purchase &&
     (engine.mode === GameMode.MainCampaign ? !engine.isNoMoreMoves : engine.calendarStatus === 'playing');
@@ -350,7 +373,9 @@ function bootstrap(): void {
       engine.activateBooster(BoosterType.None);
       syncAll();
     }
-    const hint = engine.getHint();
+    const hint: MoveHintResult = star
+      ? { kind: 'move', sourceSlot: star.sourceSlot, targetSlot: star.targetSlot }
+      : engine.getHint();
     activeHint = hint.kind === 'none' ? null : hint;
     view.setHintSlots(hint.kind === 'move' ? [hint.sourceSlot, hint.targetSlot] : null);
     if (hint.kind === 'deal') view.hintDeal();
@@ -450,6 +475,8 @@ function bootstrap(): void {
     }
     switch (hit.id) {
       case 'title_start_main':
+        if (!showTitle) return;
+        if (!engine.isNoMoreMoves) view.showcase?.start();
         showTitle = drawerOpen = false;
         engine.resumeMainCampaign();
         syncAll();
@@ -663,6 +690,7 @@ function bootstrap(): void {
   let controls = makeControls();
   const cancelInput = () => {
     controls.cancel();
+    view.showcase?.cancel();
     dealKeyDown = false;
     view.setDealHeld(false, true);
   };
@@ -674,12 +702,21 @@ function bootstrap(): void {
     view.resize(cssW, cssH, nextDpr, plat.safeArea());
   });
 
+  const skipCelebration = () => {
+    if (celebration && celebration.age > 0.24)
+      celebration.age = Math.max(celebration.age, CELEBRATION_SECONDS - CELEBRATION_EXIT);
+  };
   plat.onPointer((type, pt) => {
+    if (staging()) {
+      if (type === 'down') skipCelebration();
+      if (controls.busy) cancelInput();
+      return;
+    }
     if (type === 'down') {
-      if (controls.busy || dealKeyDown || (pt.raw?.button != null && pt.raw.button !== 0)) return;
+      if (controls.busy || view.showcase?.interacting || dealKeyDown || (pt.raw?.button != null && pt.raw.button !== 0)) return;
       audio.unlock();
       idleTime = 0;
-    } else if (!controls.busy) return;
+    } else if (!controls.busy && !view.showcase?.interacting) return;
     if (type === 'down' && pt.raw?.pointerId != null) {
       try {
         plat.canvas.setPointerCapture?.(pt.raw.pointerId);
@@ -688,13 +725,18 @@ function bootstrap(): void {
       }
     }
     if (type === 'move' && pt.raw?.pointerType === 'mouse' && pt.raw.buttons === 0) type = 'cancel';
+    if (showTitle && !drawerOpen && !controls.busy && view.lobbyPointer(type, pt.id, pt.x, pt.y)) return;
     controls.pointer(type, pt);
   });
 
   // Keyboard shortcuts on desktop (Space holds plunger down, releases to deal!)
   plat.onKey((type, code) => {
+    if (staging()) {
+      if (type === 'down' && (code === 'Enter' || code === 'Space')) skipCelebration();
+      return;
+    }
     if (videoStatus === 'playing') return;
-    if (controls.busy || (dealKeyDown && code !== 'Space')) {
+    if (controls.busy || view.showcase?.interacting || (dealKeyDown && code !== 'Space')) {
       if (type === 'down' && code === 'Escape') cancelInput();
       return;
     }
@@ -751,6 +793,7 @@ function bootstrap(): void {
   // QA verification handle (compatible with tools/verify-screens.mjs)
   const resetQa = () => {
     preview = true;
+    celebration = undefined;
     cancelInput();
     purchase = BoosterType.None;
     activeHint = null;
@@ -769,6 +812,9 @@ function bootstrap(): void {
       muted: audio.muted,
       vibration: VIBE.on,
       pressing: controls.busy,
+      entering: !!view.showcase?.moving,
+      celebrating: celebration,
+      star,
       trial: !!gm?.active,
       trialLevel: gm?.level,
       purchase,
@@ -892,7 +938,12 @@ function bootstrap(): void {
     prevTime = now;
     clock += dt;
 
-    if (!showTitle && !drawerOpen && !purchase) {
+    if (celebration) {
+      celebration.age += Math.min(0.08, elapsed);
+      if (celebration.age >= CELEBRATION_SECONDS) celebration = undefined;
+    }
+    if (!showTitle && !drawerOpen && !purchase && !staging()) {
+      if (star && view.canTeachStar) starTime += dt;
       const leaseBucket = lease ? Math.ceil(lease.rentTimeLeft / 10) : 0;
       const dayClock = engine.calendarTimerStarted ? Math.ceil(engine.timeLeft / 10) : 0;
       engine.tick(elapsed);
@@ -913,7 +964,7 @@ function bootstrap(): void {
         (current.mode !== GameMode.CalendarSingle || current.calendarStatus === 'playing') &&
         hintCfg.enabled &&
         !controls.busy &&
-        !activeHint &&
+        !activeHint && !star &&
         engine.selectedSlot === null &&
         engine.activeBooster === BoosterType.None
       ) {
@@ -954,7 +1005,7 @@ function bootstrap(): void {
 
     view.update(dt, { showTitle, drawerOpen, modalOpen, snap });
     view.render({
-      snap,
+      snap, celebration, star, starTime,
       muted: audio.muted,
       vibration: VIBE.on,
       showTitle,

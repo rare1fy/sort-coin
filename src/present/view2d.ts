@@ -35,6 +35,8 @@ import { CALENDAR_LEVELS } from '../core/data/calendarLevels';
 import { nextChallenge, type Journal } from '../core/journal';
 import type { CalendarRun } from '../core/save';
 import type { DrawerTab } from './menu';
+import { drawCelebration, type Celebration } from './celebration';
+import { paintStarCoach, type StarCue } from './starCoach';
 import { GAME_CONFIG } from '../core/data/configData';
 import {
   BoosterType,
@@ -87,6 +89,9 @@ export interface Render2DState {
   dayResult: string;
   slotOffer?: { index: number; price: number };
   saveNotice: string;
+  celebration?: Celebration;
+  star?: StarCue | null;
+  starTime?: number;
   gm?: import('../preview').Preview;
   activeHint: MoveHintResult | null;
   toast: ToastBanner | null;
@@ -407,6 +412,23 @@ export class TableView {
   private shakeX = 0;
   private shakeY = 0;
   private revision = 0;
+  get showcase() { return this.table?.showcase; }
+  get finishingLevel() { return this.pendingFinale === 'level'; }
+  get canTeachStar() {
+    return !this.intro && !this.grip && !this.flyingCoins.length && !this.coinGlides.size &&
+      !this.mergeAnims.length && !this.flipAnims.size && !this.hammerAnims.length && !this.pendingFinale &&
+      !this.showcase?.moving && this.drawerBlend < 0.05;
+  }
+  lobbyPointer(type: string, id: number, x: number, y: number) {
+    const display = this.showcase;
+    if (!display || this.drawerBlend > 0.01 || this.modalBlend > 0.01) return false;
+    if (type === 'down' && this.hitTest(x, y)) return false;
+    if (type !== 'down' && !display.interacting) return false;
+    display.pointer(this.layout as EnamelLayout, type, id, x, y);
+    this.idleUpdate = false;
+    return true;
+  }
+
   get rendererKind() {
     return this.table ? 'enamel' : 'canvas';
   }
@@ -1427,10 +1449,18 @@ export class TableView {
     st?: { showTitle: boolean; drawerOpen: boolean; modalOpen: boolean; snap: EngineSnapshot },
   ): void {
     this.frameSeconds = dt;
+    const display = this.showcase;
+    const moving = !!display?.moving;
+    if (display?.shown && !st?.drawerOpen) display.advance(dt);
+    if (moving && !display?.moving) { this.revision++; this.rack = undefined; }
     if (st && this.inLobby !== st.showTitle) {
       this.inLobby = st.showTitle;
-      if (st.showTitle) this.resetMotion();
-      this.enterBoard();
+      if (st.showTitle) {
+        this.resetMotion();
+        display?.home();
+      } else if (!display?.moving) display?.finish();
+      if (!display?.shown) this.enterBoard();
+      else { this.intro = 0; this.revision++; this.idleUpdate = false; }
     }
     if (st && st.snap.mode === GameMode.CalendarSingle && !st.showTitle && !st.drawerOpen && !st.modalOpen) {
       const timer = st.snap.calendarFailType === SingleLevelFailType.Time;
@@ -1664,7 +1694,7 @@ export class TableView {
           });
         }
       }
-      if (lt >= 0.72) {
+      if (lt >= (ma.calendar && this.table ? 1.02 : 0.72)) {
         this.mergeAnims.splice(i, 1);
       }
     }
@@ -1761,7 +1791,7 @@ export class TableView {
       else this.lockShake.set(idx, nv);
     }
     for (let i = this.unlockAnims.length - 1; i >= 0; i--) {
-      this.unlockAnims[i].t += dt * 2.4;
+      this.unlockAnims[i].t += dt / 0.62;
       if (this.unlockAnims[i].t >= 1) this.unlockAnims.splice(i, 1);
     }
 
@@ -1968,6 +1998,9 @@ export class TableView {
     const ctx = this.ctx;
     const L = this.layout;
     const menuMoving = this.enamel.menuMotion.update(st, this.frameSeconds);
+    const display = this.showcase;
+    const entering = !!display?.moving;
+    const star = st.star && this.canTeachStar && !st.celebration && !st.activeHint;
     let hudKey = '',
       shadeKey = '';
     if (this.table || !HAS_DOM) {
@@ -1975,11 +2008,13 @@ export class TableView {
       const lease = s.slots.find((slot) => slot.state === SlotState.RentOpened);
       const rentSec = lease ? Math.ceil(lease.rentTimeLeft) : -1;
       const change =
+        entering || st.celebration || (star && (st.starTime ?? 0) < 2.5) ||
         menuMoving ||
         this.drawerBlend !== Number(st.drawerOpen) ||
         (this.modalBlend > 0 && this.modalBlend < 1) ||
         this.titleBlend !== Number(st.showTitle);
       const motion =
+        display?.awake ||
         this.intro ||
         this.boardShakeT ||
         this.flyingCoins.length ||
@@ -2050,6 +2085,8 @@ export class TableView {
         st.journal.claimed,
         st.journalReceipt,
         st.saveNotice,
+        star,
+        st.star?.starUid,
         st.gm?.active,
         st.gm?.calendar,
         st.gm?.level,
@@ -2069,8 +2106,13 @@ export class TableView {
       const frame = running
         ? ''
         : key + '/' + this.dealPressPos + '/' + Math.ceil(this.firstMoveGuide * (HAS_DOM ? 60 : 24));
-      if (frame && this.idleFrame === frame && !this.table?.invalidated) return;
-      this.idleFrame = frame;
+      // The small enamel crests breathe independently of the 2D upload budget.
+      const liveBadge = !st.showTitle && !st.drawerOpen && !st.purchase && !this.modalBlend &&
+        (rentLidIndex(s) >= 0 || s.slots.some(slot =>
+          slot.state === SlotState.Free || slot.state === SlotState.Purchaseable || slot.state === SlotState.Completed));
+      const tick = frame && liveBadge ? frame + '/' + Math.floor(st.clock * 18) : frame;
+      if (tick && this.idleFrame === tick && !this.table?.invalidated) return;
+      this.idleFrame = tick;
       if (!paint && !pulse) hudKey = key;
       if (!motion && !pulse) shadeKey = this.revision + '/' + st.showTitle + '/' + (rentSec < 0);
     }
@@ -2088,15 +2130,16 @@ export class TableView {
     ctx.imageSmoothingQuality = 'high';
 
     if (this.table) {
+      this.table.lidClock = st.clock;
       this.table.begin(
-        st.showTitle
+        st.showTitle || display?.changingLabel
           ? st.snap.playerLevel > 1 || st.snap.lastOpenedTier > 2 || st.snap.dealCountOnLevel || st.snap.slots[0].coins.length !== 4
             ? '继续游戏'
             : '开始游戏'
           : st.snap.mode === GameMode.MainCampaign
             ? this.prompt(st.snap) || (st.snap.mixedDeals ? '混色发币' : '发币')
             : '',
-        this.dealPressPos,
+        Math.max(this.dealPressPos, display?.plunger ?? 0),
         shakeX,
         shakeY,
         hudKey,
@@ -2126,7 +2169,14 @@ export class TableView {
     ctx.save();
     ctx.translate(shakeX, shakeY);
     if (!this.table) this.drawSprite('tray_empty', L.trayX, L.trayY, L.trayW, L.trayH);
-    if (this.table && st.showTitle) this.drawDisplayBoard();
+    if (this.table && display?.shown) {
+      const table = this.table;
+      const rent = rentLidIndex(st.snap);
+      display.draw(L as EnamelLayout, st.snap, table.batch, table.sparks,
+        (i, kind, u) => table.cover(i, kind, 0, u),
+        i => this.coverKind(st.snap.slots[i], rent),
+        (x, y, size, lift) => { if (table.paintShade) this.enamel.shadow(table.shade, x, y, size, lift); });
+    }
     else {
       this.drawSlotsAndCoins(st);
       this.drawMergeAnims();
@@ -2139,17 +2189,22 @@ export class TableView {
     ctx.restore();
 
     // 4. Gameplay HUD + 3-Layer Nested "发币" Plunger Button (fades smoothly in/out against Title!)
-    const playAlpha = this.table ? (st.showTitle ? 0 : 1) : 1 - this.titleBlend;
+    const playAlpha = this.table ? (st.showTitle ? 0 : display!.gameAlpha) : 1 - this.titleBlend;
     if (!refresh && this.table && !st.showTitle && this.rack)
       this.table.goals(this.rack, 1 + Math.sin(this.goalPop * Math.PI) * 0.048);
     if (refresh) {
       if (playAlpha > 0.01) {
         ctx.save();
         ctx.globalAlpha = playAlpha;
+        const rise = (1 - playAlpha) * L.trayY;
+        const hud = entering ? {
+          ...L, topY: L.topY - rise, trayY: L.trayY - rise,
+          dockY: L.dockY + (1 - playAlpha) * (L.H - L.dockY + 10),
+        } : L;
         if (this.table) {
           const g = this.enamel.header(
             this.table,
-            L,
+            hud,
             this.previousDial ? { ...st, snap: this.previousDial } : st,
             this.qaGoalsOverride,
             this.displayGold,
@@ -2167,12 +2222,12 @@ export class TableView {
           }
           this.drawTopHud(st, playAlpha > 0.5);
         }
-        this.drawBottomDock(st, playAlpha > 0.5);
+        this.drawBottomDock(st, playAlpha > 0.5, hud);
         ctx.restore();
       }
 
       // 5. Title Overlay (slides & fades smoothly — ZERO 1-frame hard cut!)
-      if (st.showTitle) {
+      if (st.showTitle || (entering && display!.titleAlpha > 0)) {
         if (!this.table)
           this.enamel.choice(
             L.dealCx - L.dealW / 2,
@@ -2182,7 +2237,7 @@ export class TableView {
             '进入游戏',
             true,
           );
-        this.enamel.title(L, st, 1);
+        this.enamel.title(L, st, display?.titleAlpha ?? 1);
       }
 
       // The backdrop owns every pointer throughout the modal transition.
@@ -2210,7 +2265,11 @@ export class TableView {
     }
     // 7. VFX Sparkles, Shards & Goal Resonance Comets
     if (!st.showTitle && !st.drawerOpen && !st.purchase && !this.modalBlend) {
-      if (!this.guideBlocked && this.drawerBlend < 0.05) this.drawGuide(st, refresh);
+      if (star && st.star && refresh) {
+        paintStarCoach(ctx, L as EnamelLayout, st.snap, st.star, st.starTime ?? 0, FONT,
+          this.table ? undefined : i => this.getCoinPos(i, st.snap.slots[i].coins.length - 1));
+      } else if (!entering && !st.celebration && !this.pendingFinale && !this.guideBlocked && this.drawerBlend < 0.05)
+        this.drawGuide(st, refresh);
       if (this.table && this.goldFrom && this.goldFrom.t >= 0) {
         const f = this.goldFrom,
           t = f.t,
@@ -2247,35 +2306,12 @@ export class TableView {
         this.drawToast(st.toast);
       }
     }
+    if (refresh && st.celebration) {
+      this.hits = [];
+      drawCelebration(ctx, L.W, L.H, FONT, st.celebration);
+    }
     ctx.restore();
     this.table?.draw();
-  }
-
-  private drawDisplayBoard() {
-    // Illustrative arrangement on the menu only. Rows in the engine run bottom to top.
-    const groups = [
-      '2222333',
-      '555',
-      '',
-      '6666444',
-      '1111333',
-      '2222444',
-      '1111666',
-      '4444333',
-      '6666222',
-      '5555111',
-      '2222',
-      '333111',
-      '',
-      'L',
-      'L',
-    ];
-    groups.forEach((stack, i) => {
-      if (stack === 'L') return this.table!.cover(i, Lid.Lock);
-      [...stack].forEach((t, j) => {
-        this.drawMesh(CoinType.Default, Number(t), 0, i, j, j === stack.length - 1);
-      });
-    });
   }
 
   private drawMintCheckerBackground(): void {
@@ -2360,9 +2396,9 @@ export class TableView {
           const shake = Math.sin(u * 18) * 4 * u;
           const completing =
             sm.state === SlotState.Completed ? this.mergeAnims.find((m) => m.slotIndex === slotIdx) : undefined;
-          const t = completing ? Math.max(0, Math.min(1, (completing.t - completing.startDelay - 0.4) / 0.28)) : 1;
+          const t = completing ? Math.max(0, Math.min(1, (completing.t - completing.startDelay - 0.4) / 0.62)) : 1;
           if (!t) continue;
-          this.table.cover(slotIdx, kind, shake, 1 - easeOutBack(t, 1.3));
+          this.table.cover(slotIdx, kind, shake, 1 - t);
           if (t < 1) continue;
           if (kind !== Lid.Lock && this.table.paintHud)
             this.enamel.offer({ ...r, x: r.x + shake }, sm, kind === Lid.Hourglass);
@@ -3616,9 +3652,8 @@ export class TableView {
     }
   }
 
-  private drawBottomDock(st: Render2DState, interactive: boolean): void {
+  private drawBottomDock(st: Render2DState, interactive: boolean, L: LayoutMetrics): void {
     const ctx = this.ctx;
-    const L = this.layout;
     const { snap } = st;
     const isCal = snap.mode === GameMode.CalendarSingle;
 

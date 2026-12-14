@@ -48,7 +48,7 @@ describe('Enamel guide', () => {
     game.tapSlot(0);
     expect(lesson()?.join('')).toContain('2 号币');
     for (const slot of [0, 2, 3, 2, 4, 2]) game.tapSlot(slot);
-    expect(lesson()?.join('')).toContain('彩虹币');
+    expect(lesson()?.join('')).toContain('星星币');
     const wild = game.slots.find(s => s.coins.some(c => c.type === CoinType.Rainbow))!;
     game.tapSlot(wild.index);
     game.tapSlot(2);

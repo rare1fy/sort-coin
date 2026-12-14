@@ -22,6 +22,8 @@ export class MintAudio {
   private readonly variantsByPrefix = new Map<string, string[]>();
   private readonly lastPicked = new Map<string, number>();
   private readonly voices = new Set<AudioScheduledSourceNode>();
+  private lastFidget = -1;
+  private readonly fidgetReady = { coin: 0, wood: 0, lid: 0, felt: 0 };
   private decodingStarted = false;
   private visible = true;
   private interrupted = false;
@@ -383,10 +385,35 @@ export class MintAudio {
     }
   }
 
-  /** Euphoric pure-ASMR celebration: crisp champagne cork pop + ceramic poker-chip & glass-marble jackpot cascade */
+  /** Contacts on the lobby display. Move events can be faster than a display frame. */
+  playFidget(kind: 'coin' | 'wood' | 'lid' | 'felt', tone: number, strength: number): void {
+    if (!Number.isFinite(strength) || strength < 0.055 || !Number.isFinite(tone)) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now - this.lastFidget < 0.037 || now < this.fidgetReady[kind]) return;
+    const energy = Math.sqrt(Math.min(1, strength));
+    const edge = Math.abs(Math.trunc(tone)) % 7;
+    const soft = kind === 'felt';
+    const coin = kind === 'coin';
+    const lid = kind === 'lid';
+    this.lastFidget = now;
+    this.fidgetReady[kind] = now + (coin ? 0.058 : lid ? 0.167 : soft ? 0.128 : 0.09);
+    const cue = coin ? 'coin_land' : lid ? 'slot_unlock' : soft ? 'wave_tick' : 'deal_press';
+    const gain = (coin ? 0.51 : lid ? 0.47 : soft ? 0.14 : 0.35) * energy;
+    const rate = (coin ? 0.93 : lid ? 0.81 : soft ? 0.67 : 0.74) + 0.026 * edge + energy * 0.065;
+    if (!this.playSample(cue, gain, rate, 0, 0.026))
+      this.fallbackTone((coin ? 910 : lid ? 470 : soft ? 178 : 280) * rate, gain * 0.16, 0.065, 0, 'sine');
+  }
+
+  /** Cork pop and coin cascade, then a light chip landing as the medal settles. */
   playVictory(): void {
-    if (!this.playSample('stage_win', 1.0, 1.0, 0.03, 0.02)) {
+    if (this.playSample('stage_win', 0.95, 1.0, 0.03, 0.02)) {
+      this.playSample('coin_land', 0.38, 1.13, 0.29, 0.015);
+    } else {
       this.fallbackTone(560, 0.08, 0.04, 0.03, 'triangle');
+      this.fallbackTone(840, 0.055, 0.12, 0.17, 'sine');
+      this.fallbackTone(1120, 0.05, 0.22, 0.29, 'sine');
     }
   }
 

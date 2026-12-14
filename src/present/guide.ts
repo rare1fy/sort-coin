@@ -16,10 +16,10 @@ export function openingLesson(s: EngineSnapshot): [string, string] | null {
       else if (coin.tier === 2) blue++;
     }
   }
+  if (wild && s.slots.some(slot => slot.coins.some(c => c.type === CoinType.Default)))
+    return ['星星币能变色', '叠到数字币上'];
   if (red >= COINS_PER_SLOT_CAPACITY) return ['同号满 10 枚', '合成高一级'];
   if (blue >= COINS_PER_SLOT_CAPACITY) return ['凑齐 10 枚', '蓝色 2 号币'];
-  if (wild && s.slots.some(slot => slot.coins.some(c => c.type === CoinType.Default)))
-    return ['彩虹币可变色', '移到普通币上'];
   return s.canDeal ? ['按下发币', '补充硬币'] : null;
 }
 
@@ -45,21 +45,25 @@ export function stackLabel(s: EngineSnapshot, slot: SlotModel, validTarget: bool
 export type Anchor = { x: number; y: number; size: number };
 
 // The raised face, rather than the centre of the barrel, is what the player sees.
-export function faceAnchor(l: EnamelLayout, slot: number, count: number): Anchor {
+export function faceAnchor(l: EnamelLayout, slot: number, count: number, lifted = false): Anchor {
   const p = seatPoint(slot, Math.max(0, count - 1));
-  const relief = (BARREL_HALF_DEPTH + 0.02) * DIAMETER * 0.5;
-  p.y -= Math.sin(COIN_TILT) * relief;
-  p.z += Math.cos(COIN_TILT) * relief;
-  return project(l, p);
+  const scale = lifted ? 1.055 : 1;
+  const tilt = COIN_TILT - (lifted ? 0.15 : 0);
+  const relief = (BARREL_HALF_DEPTH + 0.02) * DIAMETER * scale * 0.5;
+  p.y -= Math.sin(tilt) * relief;
+  p.z += Math.cos(tilt) * relief + (lifted ? 0.32 : 0);
+  const anchor = project(l, p);
+  anchor.size *= scale;
+  return anchor;
 }
 
-export function guideCurve(a: Anchor, b: Anchor, width: number, empty = false) {
+export function guideCurve(a: Anchor, b: Anchor, width: number, empty = false, flip = false) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const d = Math.max(1, Math.hypot(dx, dy));
   const size = Math.min(a.size, b.size);
   // Bow over horizontal moves. Vertical moves curve inward at either edge.
   const side = Math.abs(dx) > Math.abs(dy) * 0.55 ? Math.sign(dx) : Math.sign(dy) * (a.x < width / 2 ? 1 : -1);
-  const bend = Math.min(size * 1.84, size * 0.79 + d * 0.22) * side;
+  const bend = Math.min(size * 1.84, size * 0.79 + d * 0.22) * side * (flip ? -1 : 1);
   const cx = Math.max(0.24 * size, Math.min(width - 0.24 * size, (a.x + b.x) / 2 + dy * bend / d));
   const cy = (a.y + b.y) / 2 - dx * bend / d;
   const from = Math.atan2(cy - a.y, cx - a.x);

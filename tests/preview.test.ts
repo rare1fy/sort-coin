@@ -20,7 +20,7 @@ describe('GM trial profiles', () => {
     const gm = new Preview(), original = player();
     const before = original.engine.exportProgress();
     const start = gm.start(original, 'fresh');
-    expect(start.showTitle).toBe(true);
+    expect(start.showTitle).toBe(false);
     expect(start.engine.exportProgress()).toEqual(new PocketSortEngine().exportProgress());
     expect(start.journal).toEqual({ highest: 2, claimed: 0, best: {} });
     gm.adjust(start.engine, 'gm_gold');
