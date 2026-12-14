@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { CoinType, type EngineSnapshot } from '../../core/types';
-import { COIN_TILT, DIAMETER, DISTANCE, FOOT, HEIGHT, PITCH, WIDTH, seatPoint, slotX, slotY,
+import { BARREL_HALF_DEPTH, COIN_TILT, DIAMETER, DISTANCE, FOOT, HEIGHT, LENGTH, PITCH, WIDTH,
+  seatPoint, seatZ, slotX, slotY,
   type EnamelLayout, type Point3 } from './layout';
 import type { CoinBatch } from './coins';
 import type { Sparks } from './sparks';
@@ -13,7 +14,8 @@ const duration = 1.46;
 // Keep two brass catches on the back row and fill spare grooves with samples.
 export const origins = [1, 5, 3, 9, 2, 8, 0, 11, 4, 7, 6, 10, 13, 14, 12];
 const palette = [3, 5, 6, 4, 3, 4, 1, 5, 2, 1, 2, 1, 3, 5, 4];
-export type TouchSound = (kind: 'coin' | 'lid' | 'wood' | 'felt', tone: number, force: number) => void;
+export type TouchSound = (kind: 'coin' | 'lid' | 'wood' | 'felt' | 'rim' | 'rub' | 'settle',
+  tone: number, force: number, pan?: number) => void;
 
 // Arc a complete roll out of its groove, then fan it back in from the rear.
 // Leave the actual coin arrays and their IDs untouched.
@@ -21,7 +23,9 @@ export function flight(well: number, index: number, count: number, time: number)
   const source = origins[well];
   const a = seatPoint(source, index), b = seatPoint(well, index);
   const start = 0.23 + (well % 5) * 0.058 + Math.floor(well / 5) * 0.075;
-  const u = clamp((time - start - (count - 1 - index) * 0.008) / (0.66 + index * 0.018));
+  const launch = start + (count - 1 - index) * 0.008;
+  const land = launch + 0.66 + index * 0.018;
+  const u = clamp((time - launch) / (land - launch));
   const along = ease((u - 0.1) / 0.76);
   const height = ease(u / 0.37) * (1 - ease((u - 0.59) / 0.41));
   const turn = Math.PI * 2 * ease((u - 0.13) / 0.79);
@@ -32,26 +36,38 @@ export function flight(well: number, index: number, count: number, time: number)
     y: a.y + (b.y - a.y) * along + 0.19 * spread,
     z: a.z + (b.z - a.z) * along + height * (1.05 + 0.24 * (well % 3) + 0.036 * index),
   };
-  return { p, angle: dir * turn, flipped: turn > Math.PI / 2, spread, u };
+  return { p, angle: dir * turn, flipped: turn > Math.PI / 2, spread, u, launch, land };
 }
 
 const v = new T.Vector3();
-const clockForce = (age: number) => age < 0 || age > 0.72 ? 0 : Math.sin(age * 25) * Math.exp(-6.8 * age);
-type Mark = { x: number; y: number; age: number; strength: number; metal: boolean };
+const rotation = new T.Euler();
+const radius = DIAMETER * 0.5;
+const ct = Math.cos(COIN_TILT), st = Math.sin(COIN_TILT);
+const lip = radius * (ct + st * (BARREL_HALF_DEPTH + 0.02)) + 0.02;
+const gravity = 84, friction = 28;
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+const contact = () => ({ age: 1, travel: 0, velocity: 0, side: 0, spin: 0, speed: 0, power: 0, pan: 0 });
+type Stroke = { id: number; slot: number; x: number; y: number; distance: number };
+type Mark = { x: number; y: number; age: number; strength: number };
+
+// Only the free end of the roll can slip forward. Every other coin stays
+// planted against its neighbour. The well floor fixes both height and angle.
+function slip(p: Point3, k: ReturnType<typeof contact>) {
+  p.x += k.side * k.travel;
+  p.y -= k.travel;
+  p.z += seatZ(-k.travel) - seatZ(0);
+  return p;
+}
 
 export class Showcase {
   readonly camera = new T.PerspectiveCamera(45, 1, 3, 36);
   private phase: 'table' | 'home' | 'turn' = 'table';
   private seconds = 0;
-  private sounds = 0;
-  private press?: { id: number; slot: number; x: number; y: number; distance: number };
-  private kicks = Array.from({ length: 15 }, () => ({ age: 1, dir: 1, power: 0, twist: 0, speed: 0 }));
+  private heardThrough = 0;
+  private press?: Stroke;
+  private contacts = Array.from({ length: 15 }, contact);
   private sizes = new Uint8Array(15);
   private marks: Mark[] = [];
-  private roll = 0;
-  private nod = 0;
-  private rollV = 0;
-  private nodV = 0;
   private reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   sound?: TouchSound;
 
@@ -59,8 +75,8 @@ export class Showcase {
   get shown() { return this.phase !== 'table'; }
   get interacting() { return this.press !== undefined; }
   get awake() {
-    return this.shown && (this.moving || this.marks.length || this.kicks.some(k => k.age < 0.9 || k.twist || k.speed) ||
-      Math.abs(this.rollV) + Math.abs(this.nodV) + Math.abs(this.roll) + Math.abs(this.nod) > 0.0005);
+    return this.shown && (this.moving || !!this.marks.length ||
+      this.contacts.some(k => k.age < 0.17 || k.travel || k.speed));
   }
   get titleAlpha() { return this.moving ? 1 - ease(this.seconds / 0.33) : Number(this.shown); }
   // Hardware and its coin emblems share the fixed game projection from this point.
@@ -72,13 +88,12 @@ export class Showcase {
     this.phase = 'home';
     this.seconds = 0;
     this.marks.length = 0;
-    this.roll = this.rollV = this.nod = this.nodV = 0;
-    for (const k of this.kicks) { k.age = 1; k.speed = k.twist = 0; }
+    for (const k of this.contacts) Object.assign(k, contact());
   }
   start() {
     this.cancel();
     this.phase = this.reduced ? 'table' : 'turn';
-    this.sounds = 0;
+    this.heardThrough = 0;
     this.seconds = 0;
   }
   finish() {
@@ -92,27 +107,34 @@ export class Showcase {
     if (this.moving) {
       this.seconds += dt;
       if (this.seconds >= duration) { this.finish(); return; }
-      if (this.seconds > 0.31 && !this.sounds) { this.sound?.('coin', 4, 0.58); this.sounds++; }
-      if (this.seconds >= 0.88 + this.sounds * 0.084 && this.sounds < 6) {
-        this.sound?.('coin', 1 + this.sounds, 0.44 + this.sounds * 0.07);
-        this.sounds++;
-      }
     }
-    for (const k of this.kicks) {
+    for (let i = 0; i < this.contacts.length; i++) {
+      const k = this.contacts[i];
       k.age += dt;
-      if (k.twist || k.speed) {
-        // Return the stamped face to upright with a small, damped overshoot.
-        k.speed = (k.speed - k.twist * 154 * dt) * Math.exp(-dt * 11);
-        k.twist += dt * k.speed;
-        if (Math.abs(k.twist) + Math.abs(k.speed) < 0.002) k.twist = k.speed = 0;
+      if (k.velocity || k.travel) {
+        // Integrate constant acceleration exactly and absorb the impulse once.
+        k.travel += dt * (k.velocity - gravity * dt * 0.5);
+        k.velocity -= gravity * dt;
+        if (k.travel <= 0) {
+          k.velocity = k.travel = 0;
+          if (!this.moving) this.sound?.('settle', palette[i], 0.54 * k.power, k.pan);
+        }
+      }
+      if (k.speed) {
+        if (this.press?.slot === i) {
+          // A resting fingertip brakes the disc. A flick coasts on release.
+          k.speed *= Math.exp(-21 * dt);
+          if (Math.abs(k.speed) < 0.01) k.speed = 0;
+        } else {
+          const stop = Math.abs(k.speed) / friction;
+          const t = Math.min(dt, stop);
+          const next = t === stop ? 0 : k.speed - Math.sign(k.speed) * friction * t;
+          k.spin = wrap(k.spin + (next + k.speed) * 0.5 * t);
+          k.speed = next;
+        }
       }
     }
-    for (let i = this.marks.length - 1; i >= 0; i--) if ((this.marks[i].age += dt) > 0.48) this.marks.splice(i, 1);
-    const damp = Math.exp(-dt * 10);
-    this.rollV = (this.rollV - 102 * this.roll * dt) * damp;
-    this.nodV = (this.nodV - 102 * this.nod * dt) * damp;
-    this.roll += dt * this.rollV;
-    this.nod += dt * this.nodV;
+    for (let i = this.marks.length - 1; i >= 0; i--) if ((this.marks[i].age += dt) > 0.15) this.marks.splice(i, 1);
   }
 
   // Pivot around the case centre. Reframe the projected corners so the case
@@ -121,8 +143,8 @@ export class Showcase {
     const c = this.camera;
     const t = this.moving ? ease((this.seconds - 0.035) / 1.02) : Number(!this.shown);
     const s = 1 - t;
-    const yaw = (-0.246 + this.roll) * s + 0.046 * Math.sin(t * Math.PI);
-    const pitch = PITCH + (0.267 + this.nod) * s + 0.075 * Math.sin(t * Math.PI);
+    const yaw = -0.246 * s + 0.046 * Math.sin(t * Math.PI);
+    const pitch = PITCH + 0.267 * s + 0.075 * Math.sin(t * Math.PI);
     const radius = DISTANCE - s * 2.1 + 0.54 * Math.sin(t * Math.PI);
     c.rotation.set(pitch, 0, yaw, 'ZXY');
     c.position.set(0, 0, radius).applyQuaternion(c.quaternion);
@@ -156,12 +178,27 @@ export class Showcase {
     return { x: (1 + v.x) * L.W / 2, y: (1 - v.y) * L.H / 2, size };
   }
 
+  private face(slot: number) {
+    return slip(seatPoint(slot, this.sizes[slot] - 1), this.contacts[slot]);
+  }
+
+  // Resolve the drag against the tilted face, not the screen plane.
+  private local(L: EnamelLayout, p: Point3, x: number, y: number) {
+    const eye = this.camera.position;
+    v.set(x * 2 / L.W - 1, 1 - y * 2 / L.H, 0).unproject(this.camera).sub(eye);
+    const d = (ct * (p.z - eye.z) - st * (p.y - eye.y) + radius * BARREL_HALF_DEPTH) / (ct * v.z - st * v.y);
+    const u = eye.x + d * v.x - p.x;
+    const w = ct * (eye.y + d * v.y - p.y) + st * (eye.z + d * v.z - p.z);
+    return { x: u / radius, y: w / radius };
+  }
+
   pick(L: EnamelLayout, x: number, y: number) {
     let best = 1, target = -1;
     for (let slot = 0; slot < 15; slot++) {
       const n = this.sizes[slot];
       for (let i = n - 1; i >= Math.min(0, n - 1); i--) {
-        const p = this.screen(L, i < 0 ? { x: slotX(slot), y: slotY(slot), z: 0.1 } : seatPoint(slot, i));
+        const p = this.screen(L, i < 0 ? { x: slotX(slot), y: slotY(slot), z: 0.1 }
+          : i === n - 1 ? this.face(slot) : seatPoint(slot, i));
         const dx = (x - p.x) / (p.size * 0.59);
         const dy = (y - p.y) / (p.size * (i < 0 ? 1.02 : 0.6));
         if (dx * dx + dy * dy < best) { target = slot; best = dx * dx + dy * dy; }
@@ -175,33 +212,65 @@ export class Showcase {
     const h = this.press;
     if (!h || h.id !== id) return;
     if (type === 'cancel' || type === 'up') { this.cancel(); return; }
-    const distance = Math.hypot(x - h.x, y - h.y);
+    // Coalesced mobile moves can cross several wells between two events.
+    const x0 = h.x, y0 = h.y;
+    const n = Math.max(1, Math.min(32, Math.ceil(Math.hypot(x - x0, y - y0) / (L.scale * 0.45))));
+    for (let i = 1; i <= n; i++) {
+      this.stroke(L, h, x0 + (x - x0) * i / n, y0 + (y - y0) * i / n);
+    }
+  }
+
+  private stroke(L: EnamelLayout, h: Stroke, x: number, y: number) {
+    const dx = x - h.x, dy = y - h.y;
+    const distance = Math.hypot(dx, dy);
     h.distance += distance;
     const slot = this.pick(L, x, y);
+    const down = h.slot === -2;
     const changed = slot !== h.slot;
-    if (!changed && slot >= 0 && this.sizes[slot] && distance > 0 && !this.reduced) {
-      // A tangential stroke rolls the coin. A radial stroke only rocks it.
-      const face = this.screen(L, seatPoint(slot, this.sizes[slot] - 1));
-      const r = face.size * 0.5;
-      const torque = ((h.y - face.y) * (x - h.x) - (h.x - face.x) * (y - h.y)) / (r * r);
-      const k = this.kicks[slot];
-      k.twist = Math.max(-0.54, Math.min(0.54, k.twist + torque * 0.37));
-      k.speed = Math.max(-4, Math.min(4, k.speed + torque * 2.4));
-    }
-    const dir = Math.sign(x - h.x || x - L.W / 2) || 1;
-    if (type === 'down' || (changed && h.distance > 6) || h.distance > L.scale * 0.62) {
-      const power = (this.reduced ? 0.3 : 1) * (type === 'down' ? 1 : changed ? 0.84 : 0.45);
-      const metal = slot >= 0 && this.sizes[slot] > 0;
-      const board = y > L.trayY && y < L.trayY + L.trayH;
-      if (slot >= 0) {
-        const k = this.kicks[slot];
-        if (k.age > 0.09 || changed) { k.age = 0; k.dir = dir; k.power = power; }
+    const metal = slot >= 0 && this.sizes[slot] > 0;
+    const pan = clamp(x / L.W) * 2 - 1;
+    if (!changed && metal && distance > 0) {
+      const k = this.contacts[slot];
+      const face = this.face(slot);
+      const a = this.local(L, face, h.x, h.y), b = this.local(L, face, x, y);
+      // Reduce leverage near the axis and on the far side of the roll.
+      const r = Math.max(Math.hypot(a.x, a.y), Math.hypot(b.x, b.y));
+      const leverage = clamp((1.5 - r) * 2) * clamp(r * 2.8);
+      const angle = Math.atan2(a.x * b.y - a.y * b.x, Math.max(0.08, a.x * b.x + a.y * b.y)) * leverage;
+      if (!this.reduced) {
+        k.spin = wrap(k.spin + angle);
+        k.speed = Math.max(-6, Math.min(6, k.speed + angle * 12));
       }
-      this.sound?.(metal ? 'coin' : slot >= 0 ? 'lid' : board ? 'wood' : 'felt', palette[slot] ?? 2, power);
-      this.rollV = Math.max(-0.58, Math.min(0.58, this.rollV + 0.25 * dir * power));
-      this.nodV = Math.max(-0.46, Math.min(0.46, this.nodV + (y < L.centerY ? -1 : 1) * 0.21 * power));
-      if (this.marks.length >= 7) this.marks.shift();
-      this.marks.push({ x, y, age: 0, strength: power, metal });
+      if (h.distance > L.scale * 0.14) {
+        this.sound?.('rub', palette[slot], 0.29 + 0.43 * Math.min(1, Math.abs(angle) * 3), pan);
+        h.distance %= L.scale * 0.14;
+      }
+    } else if (down || (changed && slot >= 0 && h.distance > L.scale * 0.08) ||
+               (slot < 0 && h.distance > L.scale * 0.8)) {
+      const power = down ? 1 : changed ? 0.84 : 0.43;
+      if (slot >= 0) {
+        const k = this.contacts[slot];
+        k.age = k.speed = 0;
+        k.pan = pan;
+        k.power = power;
+        if (metal) {
+          const p = seatPoint(slot, this.sizes[slot] - 1);
+          const room = LENGTH / 2 + p.y - slotY(slot) - lip;
+          const travel = Math.min(room, (this.reduced ? 0.035 : 0.22) * power);
+          if (!k.travel) k.side = 0.145 * (Math.sign(dx || x - this.screen(L, p).x) || 1);
+          k.velocity = k.travel > travel * 0.6 ? -2.3 : Math.sqrt(2 * gravity * (travel - k.travel));
+        }
+      }
+      const eye = this.camera.position;
+      v.set(x * 2 / L.W - 1, 1 - y * 2 / L.H, 0).unproject(this.camera).sub(eye);
+      v.multiplyScalar(-eye.z / v.z).add(eye);
+      const board = Math.abs(v.x) <= WIDTH / 2 && Math.abs(v.y) <= HEIGHT / 2;
+      this.sound?.(metal ? down ? 'coin' : 'rim' : slot >= 0 ? 'lid' : board ? 'wood' : 'felt',
+        palette[slot] ?? 2, power, pan);
+      if (!metal) {
+        if (this.marks.length >= 4) this.marks.shift();
+        this.marks.push({ x, y, age: 0, strength: power });
+      }
       h.slot = slot;
       h.distance = 0;
     }
@@ -212,7 +281,7 @@ export class Showcase {
       cover: (slot: number, kind: Lid, u: number) => void, kindAt: (i: number) => Lid | null,
       shadow: (x: number, y: number, size: number, lift: number) => void) {
     const time = this.seconds;
-    const t = ease((time - 0.23) / 0.92);
+    const crossed = (at: number) => this.moving && this.heardThrough < at && time >= at;
     for (let i = 0; i < 15; i++) {
       const dest = snap.slots[i];
       const source = origins[i];
@@ -220,16 +289,26 @@ export class Showcase {
       const sample = !n && source !== 10 && source !== 14;
       const count = n || (sample ? 4 + (source * 7 % 5) : 0);
       this.sizes[source] = count;
-      const kick = this.kicks[source];
-      if (!count && time < 0.54) cover(source, Lid.Lock, ease(time / 0.54) + Math.abs(clockForce(kick.age)) * 0.17);
+      const k = this.contacts[source];
+      const sampleStart = 0.13 + 0.047 * (source % 5);
+      let hits = 0;
+      if (!count && time < 0.54) {
+        const u = clamp(k.age / 0.115);
+        cover(source, Lid.Lock, ease(time / 0.54) + 4 * u * (1 - u) * (this.reduced ? 0.06 : 0.145));
+      }
       for (let j = 0; j < count; j++) {
         const last = j === count - 1;
         const live = dest.coins[j];
-        const route = time ? flight(i, j, count, time) : undefined;
+        const route = time && !sample ? flight(i, j, count, time) : undefined;
         const p = route?.p ?? seatPoint(source, j);
         const at = route?.u ?? 0;
-        const wave = clockForce(kick.age - (count - 1 - j) * 0.019) * kick.power * (1 - t);
-        const fall = sample ? ease((time - 0.13 - 0.047 * (source % 5) - j * 0.009) / 0.47) : 0;
+        const fall = sample ? ease((time - sampleStart - j * 0.009) / 0.47) : 0;
+        if (last && crossed(sample ? sampleStart : route?.launch ?? Infinity)) {
+          const x = this.screen(L, seatPoint(source, j)).x;
+          this.sound?.(sample ? 'rub' : 'rim', palette[source], (sample ? 0.22 : 0.38) + count * 0.028,
+            clamp(x / L.W) * 2 - 1);
+        }
+        if (route && crossed(route.land)) hits++;
         if (sample) {
           if (fall >= 1) continue;
           const start = seatPoint(source, j);
@@ -237,19 +316,26 @@ export class Showcase {
           p.y = start.y + 1.4 * fall;
           p.z = start.z + 1.38 * Math.sin(Math.PI * Math.sqrt(fall));
         }
-        p.z += Math.abs(wave) * (last ? 0.54 : 0.34);
-        p.y -= wave * 0.067;
-        const twist = kick.twist * (1 - t) / (count - j);
+        if (last && k.travel) slip(p, k);
+        const twist = last ? (k.spin - k.travel * k.side / radius) * (1 - ease(at / 0.44)) : 0;
         const actual = live && route?.flipped;
         const tier = actual ? live.tier : j < count - 3 ? 1 + (source + 1) % 6 : palette[source];
-        const tilt = COIN_TILT + wave * 0.31 + (route?.spread ?? 0) * 0.19;
-        const turn = wave * kick.dir * 0.42 + (sample ? fall * 4 : route?.angle ?? 0);
+        // CoinBatch expects ZXY. Apply the turn about the disc's own normal
+        // first, so the face stays parallel to its neighbours at every angle.
+        rotation.set(COIN_TILT + (route?.spread ?? 0) * 0.19, sample ? fall * 4 : route?.angle ?? 0, twist, 'XYZ');
+        if (twist) rotation.reorder('ZXY');
+        const gloss = last && k.age < 0.145 ? 0.71 * k.age / 0.145 : 0;
         batch.put(actual ? live.type : CoinType.Default, tier, actual ? live.stage : 0, p,
-          DIAMETER, DIAMETER, last, turn, tilt, wave * kick.dir * 0.46 + twist, Math.abs(wave) * 0.75 + Math.abs(twist) * 0.48);
+          DIAMETER, DIAMETER, last, rotation.y, rotation.x, rotation.z, gloss);
         if (last) {
           const contact = this.screen(L, p);
-          shadow(contact.x, contact.y, contact.size, Math.min(1, Math.abs(wave) + 2 * (route?.spread ?? 0)));
-          if (at > 0.98 && at < 1) sparks.glow(contact.x, contact.y, contact.size * 0.55, '#ffd770', 0.31);
+          shadow(contact.x, contact.y, contact.size, Math.min(1, 2 * (route?.spread ?? 0)));
+          // Group only coins that land in the same groove on this frame.
+          if (hits) {
+            const force = Math.min(1, 0.34 + 0.11 * hits + (at === 1 ? 0.22 : 0));
+            this.sound?.('coin', tier, force, clamp(contact.x / L.W) * 2 - 1);
+            sparks.glow(contact.x, contact.y, contact.size * 0.55, '#ffd770', force * 0.37);
+          }
         }
       }
     }
@@ -257,16 +343,11 @@ export class Showcase {
       const kind = kindAt(i);
       if (kind !== null) cover(i, kind, 1 - clamp((time - 0.57 - 0.032 * (i % 5)) / 0.58));
     }
+    this.heardThrough = time;
     for (const m of this.marks) {
-      const u = m.age / 0.48, a = m.strength * (1 - u) ** 2;
-      const radius = L.scale * (0.15 + 0.49 * (1 - (1 - u) ** 3));
-      sparks.ring(m.x, m.y, radius, 1.6, '#ffdf86', a * 0.82);
-      sparks.glow(m.x, m.y, radius * 0.87, '#fff1a7', a * 0.55);
-      for (let i = 0; i < (m.metal ? 5 : 3); i++) {
-        const angle = i * 2.4 + m.x;
-        sparks.put(m.x + Math.cos(angle) * radius, m.y + Math.sin(angle) * radius + u * u * 12,
-          L.scale * 0.10, angle + u, '#fff6cb', a);
-      }
+      const a = m.strength * (1 - m.age / 0.15);
+      sparks.glow(m.x, m.y, L.scale * 0.32, '#fff1a7', a * 0.58);
+      sparks.put(m.x, m.y, L.scale * 0.12, 0.24, '#fff8dc', a);
     }
   }
 }

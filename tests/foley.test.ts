@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest';
+import { makeFoley, type FoleyKind } from '../src/audio/foley';
+
+const kinds: FoleyKind[] = ['tap', 'edge', 'riffle', 'rub', 'seat', 'catch', 'felt'];
+
+function render(kind: FoleyKind, take: number, sampleRate = 48000) {
+  const ctx = {
+    sampleRate,
+    createBuffer(channels: number, n: number, rate: number) {
+      const data = new Float32Array(n * channels);
+      return { numberOfChannels: channels, sampleRate: rate, getChannelData: () => data };
+    },
+  } as unknown as AudioContext;
+  const clip = makeFoley(ctx, kind, take);
+  expect(clip.numberOfChannels).toBe(1);
+  expect(clip.sampleRate).toBe(Math.min(sampleRate, 48000));
+  return clip.getChannelData(0);
+}
+
+const rms = (d: Float32Array) => Math.sqrt(d.reduce((s, x) => s + x * x, 0) / d.length);
+const brightness = (d: Float32Array) => rms(d.map((x, i) => x - (d[i - 1] ?? 0))) / rms(d);
+
+describe('Close-miked case and coin sounds', () => {
+  it('renders short, clean takes with headroom and no DC offset on mobile or desktop', () => {
+    for (const rate of [22050, 44100, 48000, 96000]) {
+      for (const kind of kinds) for (let take = 0; take < 3; take++) {
+        const d = render(kind, take, rate);
+        expect(d.length).toBeLessThan(Math.min(rate, 48000) * 0.17);
+        expect(Math.abs(d[0]) + Math.abs(d[d.length - 1])).toBe(0);
+        expect(d.every(x => Math.abs(x) < 0.81)).toBe(true);
+        expect(Math.abs(d.reduce((s, x) => s + x, 0) / d.length)).toBeLessThan(0.001);
+        expect(rms(d)).toBeGreaterThan(0.035);
+        expect(rms(d)).toBeLessThan(0.15);
+      }
+    }
+  });
+
+  it('repeats a cached take exactly and varies the other two', () => {
+    for (const kind of kinds) {
+      const a = render(kind, 0);
+      const again = render(kind, 0);
+      expect(a.every((x, i) => x === again[i])).toBe(true);
+      for (const take of [1, 2]) {
+        const b = render(kind, take);
+        expect(rms(b.map((x, i) => x - a[i]))).toBeGreaterThan(0.03);
+      }
+    }
+  });
+
+  it('separates brass from lining and gives each action a different contact pattern', () => {
+    for (let take = 0; take < 3; take++) {
+      const tap = render('tap', take), seat = render('seat', take);
+      const sweep = render('riffle', take), latch = render('catch', take);
+      const rub = render('rub', take), felt = render('felt', take);
+      for (const strike of [tap, render('edge', take), seat, sweep, latch]) {
+        expect(strike.subarray(0, 48).some(x => Math.abs(x) > 0.05)).toBe(true);
+      }
+      expect(brightness(tap)).toBeGreaterThan(1.3 * brightness(seat));
+      expect(brightness(rub)).toBeGreaterThan(1.3 * brightness(felt));
+      // The rail keeps clicking, the latch shuts later, the first tap has faded.
+      const late = (d: Float32Array) => rms(d.subarray(48 * 43, 48 * 82));
+      expect(late(sweep)).toBeGreaterThan(late(tap) * 2);
+      expect(late(latch)).toBeGreaterThan(late(tap) * 3);
+      expect(late(felt)).toBeGreaterThan(rms(felt.subarray(0, 48 * 5)));
+    }
+  });
+});

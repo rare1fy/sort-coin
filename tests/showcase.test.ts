@@ -1,11 +1,39 @@
 import { describe, expect, it } from 'vitest';
+import { Euler, Vector3 } from 'three';
 import { Showcase, flight, origins } from '../src/present/enamel/showcase';
-import { FOOT, HEIGHT, WIDTH, layoutFor, project, seatPoint } from '../src/present/enamel/layout';
+import { BARREL_HALF_DEPTH, COIN_TILT, DIAMETER, FOOT, HEIGHT, LENGTH, WELL, WIDTH,
+  layoutFor, project, seatPoint, seatZ, slotX, slotY } from '../src/present/enamel/layout';
 import { PocketSortEngine } from '../src/core/engine';
 import type { CoinBatch } from '../src/present/enamel/coins';
 import type { Sparks } from '../src/present/enamel/sparks';
 
 const layout = layoutFor(390, 844, { top: 0, bottom: 0, left: 0, right: 0 });
+
+function lobby() {
+  const snap = new PocketSortEngine().getSnapshot();
+  const d = new Showcase();
+  d.home();
+  d.frame(layout);
+  const draw = () => {
+    const coins: Parameters<CoinBatch['put']>[] = [];
+    d.draw(layout, snap, {
+      put(...args: Parameters<CoinBatch['put']>) { coins.push(args); },
+    } as unknown as CoinBatch, { glow() {}, put() {} } as unknown as Sparks,
+    () => {}, () => null, () => {});
+    return coins;
+  };
+  draw();
+  return { d, snap, draw };
+}
+
+function pose(coin: Parameters<CoinBatch['put']>) {
+  const rotation = new Euler(coin[8], coin[7], coin[9], 'ZXY');
+  return {
+    axis: new Vector3(0, 0, 1).applyEuler(rotation),
+    spin: Math.atan2(new Vector3(0, 1, 0).applyEuler(rotation).x * -1,
+      new Vector3(1, 0, 0).applyEuler(rotation).x),
+  };
+}
 
 describe('Showcase to table', () => {
   it('assigns each well once and seats every coin before restoring controls', () => {
@@ -63,29 +91,64 @@ describe('Showcase to table', () => {
     expect(display.moving).toBe(false);
   });
 
-  it('winds the front coin in the direction of a rub and lets it settle upright', () => {
-    const snap = new PocketSortEngine().getSnapshot();
-    const d = new Showcase();
-    d.home();
-    d.frame(layout);
+  it('turns only the leading coin about its own face, then coasts to a friction stop', () => {
+    const { d, draw } = lobby();
     const face = d.screen(layout, seatPoint(origins[0], 3));
-    let spin = 0;
-    const frame = () => {
-      let j = 0;
-      d.draw(layout, snap, {
-        put(...args: Parameters<CoinBatch['put']>) { if (j++ === 3) spin = args[9] ?? 0; },
-      } as unknown as CoinBatch, { ring() {}, glow() {}, put() {} } as unknown as Sparks,
-      () => {}, () => null, () => {});
-      return spin;
-    };
-    expect(frame()).toBe(0);
+    const rest = draw();
+    const normal = pose(rest[3]).axis;
     d.pointer(layout, 'down', 1, face.x + face.size * 0.34, face.y);
     d.pointer(layout, 'move', 1, face.x, face.y - face.size * 0.34);
-    expect(frame()).toBeGreaterThan(0.1);
+    let spin = pose(draw()[3]).spin;
+    expect(spin).toBeGreaterThan(0.5);
     d.pointer(layout, 'up', 1, face.x, face.y);
-    for (let i = 0; i < 120; i++) d.advance(1 / 60);
-    expect(frame()).toBe(0);
+    for (let i = 0; i < 25; i++) {
+      d.advance(1 / 60);
+      const coins = draw();
+      const current = pose(coins[3]);
+      expect(current.axis.distanceTo(normal)).toBeLessThan(1e-6);
+      expect(current.spin).toBeGreaterThanOrEqual(spin - 1e-12);
+      expect(coins.slice(0, 3)).toEqual(rest.slice(0, 3));
+      spin = current.spin;
+    }
+    expect(spin).toBeGreaterThan(1);
+    d.advance(1);
+    expect(pose(draw()[3]).spin).toBe(spin);
     expect(d.awake).toBeFalsy();
+  });
+
+  it('keeps the lens locked and a full roll clear of both rails until one hard contact', () => {
+    const { d, snap, draw } = lobby();
+    const stack = snap.slots[0].coins;
+    while (stack.length < 10) stack.push({ ...stack[0], uid: 1000 + stack.length });
+    const rest = draw();
+    const camera = d.camera.matrixWorld.clone();
+    const slot = origins[0], initial = seatPoint(slot, 9);
+    const face = d.screen(layout, initial);
+    const cues: string[] = [];
+    d.sound = kind => cues.push(kind);
+    d.pointer(layout, 'down', 1, face.x, face.y);
+    d.pointer(layout, 'up', 1, face.x, face.y);
+    let max = 0;
+    for (let i = 0; i < 32; i++) {
+      d.advance(1 / 120);
+      d.frame(layout);
+      const coins = draw();
+      const p = coins[9][3];
+      const y = p.y - slotY(slot);
+      expect(coins.slice(0, 9)).toEqual(rest.slice(0, 9));
+      expect(d.camera.matrixWorld.equals(camera)).toBe(true);
+      expect(p.z).toBeCloseTo(seatZ(y), 9);
+      expect(coins[9].slice(4, 6)).toEqual([DIAMETER, DIAMETER]);
+      expect(Math.abs(p.x - slotX(slot)) + DIAMETER / 2).toBeLessThan(WELL / 2);
+      const rim = DIAMETER / 2 * (Math.cos(COIN_TILT) + Math.sin(COIN_TILT) * (BARREL_HALF_DEPTH + 0.02));
+      expect(Math.abs(y) + rim).toBeLessThan(LENGTH / 2);
+      expect(p.y).toBeLessThanOrEqual(initial.y);
+      if (cues.includes('settle')) expect(p).toEqual(initial);
+      max = Math.max(max, initial.y - p.y);
+    }
+    expect(max).toBeGreaterThan(0.09);
+    expect(cues).toEqual(['coin', 'settle']);
+    expect(d.awake).toBe(false);
   });
 
   it('plucks successive projected coins under a single pointer without changing the save', () => {
@@ -105,11 +168,55 @@ describe('Showcase to table', () => {
     expect(notes).toHaveLength(1);
     d.pointer(layout, 'move', 6, b.x, b.y);
     d.pointer(layout, 'up', 6, b.x, b.y);
-    expect(notes).toHaveLength(2);
-    expect(notes.every(n => n.startsWith('coin'))).toBe(true);
+    expect(notes[0]).toBe('coin5');
+    expect(notes).toContain('rim4');
     expect(d.interacting).toBe(false);
     for (let i = 0; i < 120; i++) d.advance(1 / 60);
     expect(d.awake).toBeFalsy();
     expect(engine.exportProgress()).toEqual(saved);
+  });
+
+  it('finds every intermediate rim in one coalesced swipe, with positional audio', () => {
+    const { d } = lobby();
+    const a = d.screen(layout, seatPoint(0, 3));
+    const b = d.screen(layout, seatPoint(4, 6));
+    const sounds: number[] = [];
+    d.sound = (kind, _, force, pan) => {
+      if (kind === 'coin' || kind === 'rim') sounds.push(pan!);
+      expect(force).toBeGreaterThan(0);
+    };
+    d.pointer(layout, 'down', 1, a.x, a.y);
+    d.pointer(layout, 'move', 1, b.x, b.y);
+    expect(sounds).toHaveLength(5);
+    expect(sounds[0]).toBeLessThan(-0.4);
+    expect(sounds[4]).toBeGreaterThan(0.35);
+    expect(sounds).toEqual([...sounds].sort((a, b) => a - b));
+  });
+
+  it('sounds each launch and landing once even when a frame is repainted', () => {
+    const { d, snap, draw } = lobby();
+    const cues: string[] = [];
+    d.sound = (kind, _, force, pan) => {
+      cues.push(kind);
+      expect(Math.abs(pan!)).toBeLessThanOrEqual(1);
+      expect(force).toBeGreaterThan(0);
+      expect(force).toBeLessThanOrEqual(1);
+    };
+    d.start();
+    for (let i = 0; i < 180; i++) {
+      d.advance(1 / 120);
+      draw();
+      const n = cues.length;
+      draw();
+      expect(cues.length).toBe(n);
+    }
+    const count = (kind: string) => cues.filter(x => x === kind).length;
+    expect(count('rub')).toBe(8);
+    expect(count('rim')).toBe(snap.slots.filter(s => s.coins.length > 0).length);
+    expect(count('coin')).toBe(snap.slots.reduce((total, s) => total + s.coins.length, 0));
+    const n = cues.length;
+    d.home();
+    draw();
+    expect(cues.length).toBe(n);
   });
 });

@@ -1,5 +1,5 @@
 // Enamel coin table: shared campaign, audio, controls and persistence.
-import { MintAudio } from './audio/sfx';
+import { MintAudio, type SoundPreferences } from './audio/sfx';
 import { CALENDAR_LEVELS } from './core/data/calendarLevels';
 import { knownCampaign } from './core/save';
 import { GAME_CONFIG } from './core/data/configData';
@@ -29,8 +29,7 @@ import { TableView, type HitRegion2D, type ToastBanner, type VideoStatus } from 
 
 const SAVE_KEY = 'pocket_sort_mint_v1';
 
-interface StoredSave {
-  muted: boolean;
+interface StoredSave extends SoundPreferences {
   vibration: boolean;
   progress: SerializedProgress;
   journal?: Journal;
@@ -57,7 +56,7 @@ function bootstrap(): void {
   const saveSlot = new SaveSlot(plat, SAVE_KEY);
   const saved = saveSlot.load<StoredSave>();
   let showTitle = GM || !!saved?.progress;
-  if (typeof saved?.muted === 'boolean') audio.muted = saved.muted;
+  if (saved) audio.restore(saved);
   if (typeof saved?.vibration === 'boolean') VIBE.on = saved.vibration;
   if (saved?.progress) engine.importProgress(saved.progress);
   let journal = readJournal(saved?.journal, engine.lastOpenedTier, engine.completedCalendars);
@@ -89,7 +88,7 @@ function bootstrap(): void {
     // Preview links, QA board jumps and GM sessions never replace the player's save.
     if (preview || gm?.active) return;
     const data: StoredSave = {
-      muted: audio.muted,
+      ...audio.preferences,
       vibration: VIBE.on,
       progress: engine.exportProgress(),
       journal,
@@ -101,8 +100,8 @@ function bootstrap(): void {
 
   const view = new TableView(plat.canvas);
   let lastTick = -Infinity;
-  if (view.showcase) view.showcase.sound = (kind, tone, force) => {
-    audio.playFidget(kind, tone, force);
+  if (view.showcase) view.showcase.sound = (kind, tone, force, pan) => {
+    audio.playFidget(kind === 'coin' && !showTitle ? 'drop' : kind, tone, force, pan);
     if (showTitle && kind !== 'felt' && force >= 0.8 && plat.now() - lastTick > 90) {
       lastTick = plat.now();
       plat.vibrate('light');
@@ -136,17 +135,20 @@ function bootstrap(): void {
   };
 
   let lastMerge = -Infinity;
-  view.onImpact = (kind: 'land' | 'merge', value: number) => {
+  view.onLand = (tier, slot, depth, action, offset) => {
+    if (!showTitle) audio.playMove(tier, slot, depth, action, offset);
+  };
+  view.onRail = (kind, slot) => { if (!showTitle) audio.playRail(kind, slot); };
+  view.onImpact = (kind, value, slot) => {
     if (showTitle) return;
     if (kind === 'land') {
-      audio.playMove(value);
       plat.vibrate('light');
     } else {
       // A shuffle can produce many simultaneous waves. One sound covers the chord.
       const now = plat.now();
       if (now - lastMerge < 100) return;
       lastMerge = now;
-      audio.playMerge(value, current.mode === GameMode.CalendarSingle || value === current.lastOpenedTier);
+      audio.playMerge(value, current.mode === GameMode.CalendarSingle || value === current.lastOpenedTier, slot);
       plat.vibrate('medium');
     }
   };
@@ -174,10 +176,13 @@ function bootstrap(): void {
   const handleEngineEvents = (events: GameEvent[]) => {
     for (const ev of events) {
       if (ev.type === 'select') {
-        audio.playSelect(ev.range.end - ev.range.start + 1);
+        audio.playSelect(ev.range.end - ev.range.start + 1, ev.slotIndex,
+          current.slots[ev.slotIndex]?.coins[ev.range.end]?.tier);
         plat.vibrate('light');
       } else if (ev.type === 'deselect') {
-        audio.playDeselect();
+        audio.playDeselect(ev.slotIndex);
+      } else if (ev.type === 'rainbow_resolve') {
+        audio.playRail('star', ev.slotIndex);
       } else if (ev.type === 'merge') {
         if (ev.isNewTier) {
           const reward = nextStamp(journal);
@@ -194,7 +199,7 @@ function bootstrap(): void {
         audio.playMechanicBreak(ev.kind);
         if (ev.broken) plat.vibrate('medium');
       } else if (ev.type === 'slot_unlocked') {
-        audio.playSlotUnlock();
+        audio.playSlotUnlock(ev.slotIndex);
         plat.vibrate('medium');
         if (!ev.auto) showToast('新币槽已开启', undefined, '#a2ffc9', 1.25);
       } else if (ev.type === 'level_up') {
@@ -386,7 +391,9 @@ function bootstrap(): void {
     if (!playVideo || videoStatus === 'playing' || !(tool ? engine.canRefill : engine.canRentToContinue)) return;
     const board = engine.slots;
     videoStatus = 'playing';
-    const result = await playVideo();
+    audio.setVisible(false);
+    const result = await playVideo().catch(() => 'error' as const);
+    audio.setVisible(!suspended);
     videoStatus = result === 'completed' ? 'ready' : result;
     if (result !== 'completed' || board !== engine.slots) return;
     if (tool) {
@@ -403,7 +410,7 @@ function bootstrap(): void {
     engine = profile.engine;
     journal = profile.journal;
     showTitle = profile.showTitle;
-    audio.muted = profile.muted;
+    audio.restore(profile);
     VIBE.on = profile.vibration;
     dayResult = profile.dayResult;
     drawerOpen = false;
@@ -433,7 +440,8 @@ function bootstrap(): void {
     }
     if (hit.id === 'buy_tool' || hit.id === 'cancel_tool') return;
     if ((hit.id === 'booster' || hit.id === 'btn_hint') && !playable()) return;
-    if (hit.id !== 'drawer_noop') audio.playButton();
+    if (hit.id !== 'drawer_noop' && hit.id !== 'btn_scene' && hit.id !== 'btn_effects' && hit.id !== 'btn_mute')
+      audio.playButton();
     if (__GM_ENABLED__ && gm && hit.id.startsWith('gm_')) {
       if ((hit.id === 'gm_badge' && gm.active && !drawerOpen) ||
           (hit.id === 'gm_open' && drawerOpen && drawerTab === 'settings')) {
@@ -452,7 +460,7 @@ function bootstrap(): void {
         case 'gm_jump': {
           const action = hit.id === 'gm_fresh' ? 'fresh' : hit.id === 'gm_copy' ? 'copy' : 'jump';
           if (action === 'copy' && gm.active) break;
-          switchProfile(gm.start({ engine, journal, showTitle, muted: audio.muted, vibration: VIBE.on, dayResult }, action));
+          switchProfile(gm.start({ engine, journal, showTitle, ...audio.preferences, vibration: VIBE.on, dayResult }, action));
           if (action === 'copy') drawerOpen = true;
           break;
         }
@@ -652,8 +660,20 @@ function bootstrap(): void {
         if (VIBE.on) plat.vibrate('light');
         persist();
         return;
+      case 'btn_scene':
+        if (hit.payload !== 'off' && hit.payload !== 'rain' && hit.payload !== 'fire') return;
+        audio.chooseScene(hit.payload);
+        audio.playButton();
+        persist();
+        return;
+      case 'btn_effects':
+        audio.toggleEffects();
+        audio.playButton();
+        persist();
+        return;
       case 'btn_mute':
         audio.muted = !audio.muted;
+        audio.playButton();
         persist();
         return;
       default:
@@ -809,7 +829,7 @@ function bootstrap(): void {
       drawerOpen,
       drawerTab,
       calendarPage,
-      muted: audio.muted,
+      muted: audio.muted, effects: audio.effects, scene: audio.scene,
       vibration: VIBE.on,
       pressing: controls.busy,
       entering: !!view.showcase?.moving,
@@ -902,7 +922,7 @@ function bootstrap(): void {
     if (contextLost || (HAS_DOM && document.hidden)) return;
     cancelInput();
     suspended = false;
-    audio.setVisible(true);
+    audio.setVisible(videoStatus !== 'playing');
     prevTime = plat.now();
   };
   const mini = typeof wx !== 'undefined' ? wx : typeof tt !== 'undefined' ? tt : null;
@@ -1006,7 +1026,7 @@ function bootstrap(): void {
     view.update(dt, { showTitle, drawerOpen, modalOpen, snap });
     view.render({
       snap, celebration, star, starTime,
-      muted: audio.muted,
+      muted: audio.muted, effects: audio.effects, scene: audio.scene,
       vibration: VIBE.on,
       showTitle,
       drawerOpen,

@@ -22,7 +22,7 @@ type Paint = Pick<EnamelHud, 'c' | 'text' | 'key' | 'choice' | 'sparkle' | 'font
 type Context = CanvasRenderingContext2D;
 type MenuState = Pick<
   Render2DState,
-  'showTitle' | 'drawerOpen' | 'calendarPage' | 'completedCalendars' | 'pausedDays' | 'muted' | 'vibration'
+  'showTitle' | 'drawerOpen' | 'calendarPage' | 'completedCalendars' | 'pausedDays' | 'muted' | 'effects' | 'scene' | 'vibration'
   | 'gm' | 'journal' | 'journalPage' | 'journalReceipt' | 'day' | 'slotOffer' | 'saveNotice'
 > & { snap: EngineSnapshot };
 
@@ -213,18 +213,19 @@ export class MenuMotion {
   private page = -1;
   leaf = 1;
 
-  update(st: Pick<Render2DState, 'drawerOpen' | 'drawerTab' | 'muted' | 'vibration' | 'calendarPage'>, dt: number) {
+  update(st: Pick<Render2DState, 'drawerOpen' | 'drawerTab' | 'muted' | 'effects' | 'vibration' | 'calendarPage'>, dt: number) {
     const toggle = st.drawerOpen && st.drawerTab === 'settings';
     const slide = (pos: number, on: boolean) => {
       const dest = Number(on);
       return toggle ? pos + Math.sign(dest - pos) * Math.min(Math.abs(dest - pos), dt / 0.135) : dest;
     };
-    this.sound = slide(this.sound, !st.muted);
+    const effects = st.effects ?? !st.muted;
+    this.sound = slide(this.sound, effects);
     this.vibration = slide(this.vibration, st.vibration);
     const page = st.drawerOpen && st.drawerTab === 'calendar' ? st.calendarPage : -1;
     this.leaf = page < 0 ? 1 : Math.min(1, (this.page === page ? this.leaf : 0) + dt / 0.225);
     this.page = page;
-    return this.leaf < 1 || this.sound !== Number(!st.muted) || this.vibration !== Number(st.vibration);
+    return this.leaf < 1 || this.sound !== Number(effects) || this.vibration !== Number(st.vibration);
   }
 }
 
@@ -468,7 +469,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     slot = tab === 'slot';
   const c = p.c;
   const height = tab === 'gm' ? (gm?.active ? 526 : 490) : help ? 464 : calendar ? 470 : debug ? 456 : retry ? 274 : day ? 358 :
-    journal ? 450 : slot ? 302 : (st.showTitle ? 350 : 414) + (gm ? 52 : 0);
+    journal ? 450 : slot ? 302 : (st.showTitle ? 388 : 452) + (gm ? 52 : 0);
   const bounds = menuBounds(L, height);
   const { x, w } = bounds;
   // Only the date grid and instructions have flexible row spacing.
@@ -780,9 +781,9 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     p.choice(left, y + 210, width, 42, '取消', false);
     hit('drawer_tab', left, y + 210, width, 42, 'settings');
   } else {
-    const row = 52;
+    const row = 46;
     for (let i = 0; i < 2; i++) {
-      const mid = y + 69 + row * (i + 0.5);
+      const mid = y + 61 + row * (i + 0.5);
       symbol(c, left + 28, mid, !!i);
       p.text(i ? '震动' : '音效', left + 78, mid, 19, ivory);
       const from = left + 111, to = left + width - 97;
@@ -793,16 +794,29 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
         c.fillRect(from, mid + 1.5, to - from, 1);
         dot(c, to, mid, 2, gold);
       }
-      toggle(c, left + width - 46, mid, i ? motion?.vibration ?? Number(st.vibration) : motion?.sound ?? Number(!st.muted));
-      hit(i ? 'btn_vibe' : 'btn_mute', left, mid - row / 2, width, row);
+      toggle(c, left + width - 46, mid, i ? motion?.vibration ?? Number(st.vibration) : motion?.sound ?? Number(st.effects ?? !st.muted));
+      hit(i ? 'btn_vibe' : 'btn_effects', left, mid - row / 2, width, row);
+    }
+    // Keep all three choices directly reachable, including on a narrow phone.
+    const scene = st.scene ?? (st.muted ? 'off' : 'rain');
+    const soundW = Math.min(76, width * 0.29);
+    p.text('环境音', left + soundW * 0.48, y + 182, 17, ivory, soundW - 5);
+    const stride = (width - soundW) / 3;
+    for (const [i, id] of (['off', 'rain', 'fire'] as const).entries()) {
+      const bx = left + soundW + i * stride, selected = scene === id;
+      button(c, bx + 2, y + 163, stride - 4, 37, selected ? 'jade' : 'ivory');
+      const label = id === 'off' ? '关' : id === 'rain' ? '雨声' : '炉火';
+      p.text((selected ? '✓' : '') + label, bx + stride / 2, y + 182, 16,
+        selected ? '#fff4be' : ink, stride - 12);
+      hit('btn_scene', bx, y + 159, stride, 46, id);
     }
     const mainY = y + h - (st.showTitle ? 78 : 143);
     const half = (width - 12) / 2;
     const stamp = nextStamp(st.journal);
-    p.choice(left, y + 180, half, 42, '玩法说明', false);
-    hit('drawer_tab', left, y + 180, half, 42, 'help');
-    p.choice(cx + 6, y + 180, half, 42, stamp.ready ? '藏币册 · 领奖' : '藏币册', stamp.ready);
-    hit('open_journal', cx + 6, y + 180, half, 42);
+    p.choice(left, y + 218, half, 42, '玩法说明', false);
+    hit('drawer_tab', left, y + 218, half, 42, 'help');
+    p.choice(cx + 6, y + 218, half, 42, stamp.ready ? '藏币册 · 领奖' : '藏币册', stamp.ready);
+    hit('open_journal', cx + 6, y + 218, half, 42);
     const streak = st.snap.winStreak;
     const prize = getCurrentWinStreakReward(streak);
     const name = prize.type === WinStreakRewardType.RainbowCoin ? '星星币' :
@@ -810,10 +824,10 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     const info = st.showTitle ? '进度自动保存在本机' : st.snap.mode === GameMode.CalendarSingle ?
       '可以随时回到日历继续挑战' : '发币前再合成 ' + (prize.merges - streak.mergesCount) + ' 次可获' + name;
     if (__GM_ENABLED__ && gm) {
-      p.choice(left, y + 232, width, 42, gm.active ? 'GM 验收 · 试玩中' : 'GM 验收', gm.active);
-      hit('gm_open', left, y + 232, width, 42);
+      p.choice(left, y + 270, width, 42, gm.active ? 'GM 验收 · 试玩中' : 'GM 验收', gm.active);
+      hit('gm_open', left, y + 270, width, 42);
     }
-    p.text(st.saveNotice || info, cx, y + (gm ? 300 : 248), 14, gold, width);
+    p.text(st.saveNotice || info, cx, y + (gm ? 338 : 286), 14, gold, width);
     primary(p, left, mainY, width, 50, st.showTitle ? '完成' : '继续游戏', !st.showTitle);
     hit('close_drawer', left, mainY, width, 50);
     if (!st.showTitle) {

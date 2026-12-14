@@ -1,14 +1,14 @@
+import type { SoundPreferences } from './audio/sfx';
 import { PocketSortEngine } from './core/engine';
 import { CALENDAR_LEVELS } from './core/data/calendarLevels';
 import { getCampaignData } from './core/progress';
 import { readJournal, type Journal } from './core/journal';
 import { BoosterType, GameMode } from './core/types';
 
-export interface Profile {
+export interface Profile extends SoundPreferences {
   engine: PocketSortEngine;
   journal: Journal;
   showTitle: boolean;
-  muted: boolean;
   vibration: boolean;
   dayResult: string;
 }

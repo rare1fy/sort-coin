@@ -76,7 +76,7 @@ describe('Player menu', () => {
     expect(menuTab('campaign', true, true)).toBe('campaign');
     const home = targets('campaign', true).map((t) => t.id);
     expect(home).toContain('btn_vibe');
-    expect(home).toContain('btn_mute');
+    expect(home).toContain('btn_effects');
     expect(home).not.toContain('jump_stage');
     expect(home).not.toContain('pick_campaign');
     expect(targets('retry', true).some((t) => t.id === 'btn_restart')).toBe(false);
@@ -85,6 +85,22 @@ describe('Player menu', () => {
     expect(pause.some((t) => t.payload === 'retry')).toBe(true);
     expect(pause.some((t) => t.id === 'btn_restart')).toBe(false);
     expect(targets('retry').some((t) => t.id === 'btn_restart')).toBe(true);
+  });
+
+  it('offers silent, rainy and fireside rooms in both settings panels without covering other actions', () => {
+    for (const lobby of [true, false]) {
+      const entries = targets('settings', lobby, 0, 1, true, 120, new Preview());
+      const scenes = entries.filter(h => h.id === 'btn_scene');
+      expect(scenes.map(b => b.payload)).toEqual(['off', 'rain', 'fire']);
+      for (const b of scenes) {
+        expect(b.w).toBeGreaterThan(50);
+        expect(b.h).toBeGreaterThan(40);
+        for (const h of entries.filter(v => v !== b && v.id !== 'drawer_noop' && v.id !== 'close_drawer')) {
+          expect(b.y + b.h <= h.y || h.y + h.h <= b.y ||
+            b.x + b.w <= h.x + 0.001 || h.x + h.w <= b.x + 0.001).toBe(true);
+        }
+      }
+    }
   });
 
   it('only registers trial controls in enabled builds, and resource actions only inside a trial', () => {

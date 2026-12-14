@@ -73,6 +73,8 @@ export interface HitRegion2D {
 export type VideoStatus = 'off' | 'ready' | 'playing' | 'cancelled' | 'error';
 
 export interface Render2DState {
+  effects?: boolean;
+  scene?: import('../audio/sfx').Scene;
   snap: EngineSnapshot;
   muted: boolean;
   showTitle: boolean;
@@ -574,7 +576,10 @@ export class TableView {
     return p;
   }
   private readonly fx = new Feedback();
-  onImpact?: (kind: 'land' | 'merge', value: number) => void;
+  onImpact?: (kind: 'land' | 'merge', value: number, slot: number) => void;
+  onLand?: (tier: number, slot: number, depth: number, action: 'move' | 'deal' | 'return', offset: number) => void;
+  onRail?: (kind: 'brush' | 'target' | 'hinge' | 'close', slot: number) => void;
+  private brushDistance = 0;
   private pressed?: HitRegion2D;
 
   pressAt(x: number, y: number) {
@@ -597,6 +602,7 @@ export class TableView {
       const g = Grip.pick(snap, x, y);
       if (!g) return;
       this.grip = g;
+      this.brushDistance = 0;
       this.liftTime = 0;
       this.lifting.length = 0;
       for (let i = 0; i < g.uids.length; i++) {
@@ -629,9 +635,20 @@ export class TableView {
   private trackPointer(x: number, y: number, hover: number, capacity: number) {
     const g = this.grip!;
     this.idleUpdate = false;
+    if (!g.tool) {
+      this.brushDistance += Math.hypot(x - g.x, y - g.y);
+      const step = this.layout.slotRects[2].w * 0.42;
+      if (this.brushDistance >= step) {
+        this.brushDistance %= step;
+        this.onRail?.('brush', hover >= 0 ? hover : g.source);
+      }
+    }
     if (g.move(x, y, hover, capacity)) {
       this.revision++;
-      if (capacity > 0) this.slotFx('snap', hover);
+      if (capacity > 0) {
+        this.slotFx('snap', hover);
+        this.onRail?.('target', hover);
+      }
     }
   }
 
@@ -1599,7 +1616,10 @@ export class TableView {
       if (advance <= 0) continue;
       fc.t += advance / fc.dur;
       if (fc.t >= 1) {
-        if (fc.announce) this.onImpact?.('land', fc.announce);
+        // Preserve the within-frame spacing when several coins land on a slow display.
+        const offset = Math.max(0, dt - (fc.t - 1) * fc.dur);
+        this.onLand?.(fc.tier, fc.targetSlot, fc.targetIdx, fc.returning ? 'return' : fc.fromDeal ? 'deal' : 'move', offset);
+        if (fc.announce) this.onImpact?.('land', fc.announce, fc.targetSlot);
         if (!fc.returning) this.fx.emit('land', fc.toX, fc.toY + 9, this.layout.slotRects[fc.targetSlot].w * 0.38);
         this.landingBounce.set(fc.uid, fc.returning ? 0.54 : 1.0);
         // Cascade subtle groove recoil to coins behind the landed coin!
@@ -1634,7 +1654,7 @@ export class TableView {
       if (lt < 0) continue; // Phase 0: waiting smoothly while incoming moved/dealt coins land into the slot!
       if (!ma.sounded) {
         ma.sounded = true;
-        this.onImpact?.('merge', ma.toTier);
+        this.onImpact?.('merge', ma.toTier, ma.slotIndex);
       }
       // Phase 1: Spawn luminous cream-gold candy sparkles right as each coin 0..N-1 crests its wave!
       while (ma.waveSparkIdx < ma.oldCoins.length && lt >= ma.waveSparkIdx * 0.019 + 0.055) {
@@ -1791,8 +1811,11 @@ export class TableView {
       else this.lockShake.set(idx, nv);
     }
     for (let i = this.unlockAnims.length - 1; i >= 0; i--) {
-      this.unlockAnims[i].t += dt / 0.62;
-      if (this.unlockAnims[i].t >= 1) this.unlockAnims.splice(i, 1);
+      const lid = this.unlockAnims[i], before = lid.t;
+      lid.t += dt / 0.62;
+      if (before < 0.58 && lid.t >= 0.58) this.onRail?.('hinge', lid.slotIndex);
+      if (before < 0.94 && lid.t >= 0.94) this.onRail?.('close', lid.slotIndex);
+      if (lid.t >= 1) this.unlockAnims.splice(i, 1);
     }
 
     // 10. Particles
@@ -2074,7 +2097,7 @@ export class TableView {
         Math.ceil(this.goldPop * 4),
         Math.ceil(this.goalPop * 8),
         st.showTitle,
-        st.muted,
+        st.muted, st.effects, st.scene,
         st.vibration,
         this.loadedCount,
         st.drawerOpen,

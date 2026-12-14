@@ -1,8 +1,6 @@
-// 《萌趣筹码牌桌 · Cute VIP Casino Coin Sort》 Pure Tactile ASMR Audio Engine (Stable Audio 3 Medium + SAME-L).
-// Plays 31 curated 44.1kHz pure-ASMR MP3 samples generated on Colab GPU via Stable Audio 3 Medium (1.4B FP16 DiT) + SAME-L (1.7B FP16),
-// 100% physical tactile foley (ceramic chips, glass beads, cork/bubble pops, wooden latches, ice shatter — ZERO musical chords or cheesy chimes!),
-// decoded inline from Base64 with zero network calls (100% Web single-file & WeChat Mini-Game safe).
-
+// Dry close-mic transients, recorded tails and an independently controllable room.
+import { Ambience, type AmbienceScene } from './ambience';
+import { makeFoley, type FoleyKind } from './foley';
 import { SFX_BASE64 } from '../assets/sfxData';
 import { G } from '../platform/index';
 
@@ -15,6 +13,27 @@ function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
+export type Scene = AmbienceScene | 'off';
+export type TouchKind = 'drop' | 'coin' | 'rim' | 'rub' | 'settle' | 'lid' | 'wood' | 'felt';
+const contacts: Record<TouchKind, [FoleyKind, number, number, number, string]> = {
+  drop: ['edge', 0.008, 0.68, 1.04, 'coin_land'],
+  coin: ['tap', 0.05, 0.83, 1, 'coin_land'],
+  rim: ['riffle', 0.011, 0.56, 1.04, 'wave_tick'],
+  rub: ['edge', 0.018, 0.44, 1.06, 'coin_select'],
+  settle: ['seat', 0.012, 0.73, 0.95, 'coin_land'],
+  wood: ['seat', 0.073, 0.69, 0.69, 'deal_press'],
+  lid: ['catch', 0.122, 0.73, 0.98, 'slot_unlock'],
+  felt: ['felt', 0.068, 0.56, 0.96, 'wave_tick'],
+};
+export interface SoundPreferences {
+  muted: boolean;
+  effects?: boolean;
+  scene?: Scene;
+}
+
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+export const slotPan = (slot: number) => (slot % 5 - 2) * 0.4;
+
 export class MintAudio {
   private ctx: AudioContext | null = null;
   private sfxBus: GainNode | null = null;
@@ -22,8 +41,18 @@ export class MintAudio {
   private readonly variantsByPrefix = new Map<string, string[]>();
   private readonly lastPicked = new Map<string, number>();
   private readonly voices = new Set<AudioScheduledSourceNode>();
+  private readonly fidgetReady: Record<TouchKind, number> =
+    { drop: 0, coin: 0, rim: 0, rub: 0, settle: 0, wood: 0, lid: 0, felt: 0 };
   private lastFidget = -1;
-  private readonly fidgetReady = { coin: 0, wood: 0, lid: 0, felt: 0 };
+  private lastStroke = -1;
+  private lastCatch = -1;
+  private lastDuck = -1;
+  private readonly rooms = new Map<AmbienceScene, Ambience>();
+  private roomBus: GainNode | null = null;
+  private activeRoom: Scene = 'off';
+  private effectsOn = true;
+  private selectedRoom: Scene = 'rain';
+  private unlocked = false;
   private decodingStarted = false;
   private visible = true;
   private interrupted = false;
@@ -31,8 +60,8 @@ export class MintAudio {
 
   constructor() {
     if (typeof wx !== 'undefined') {
-      wx.onAudioInterruptionBegin?.(() => { this.interrupted = true; this.stopVoices(); });
-      wx.onAudioInterruptionEnd?.(() => { this.interrupted = false; });
+      wx.onAudioInterruptionBegin?.(() => { this.interrupted = true; this.syncMix(); });
+      wx.onAudioInterruptionEnd?.(() => { this.interrupted = false; this.syncMix(); });
     }
     for (const key of Object.keys(SFX_BASE64)) {
       const m = key.match(/^(.+)_\d+$/);
@@ -45,18 +74,81 @@ export class MintAudio {
     }
   }
 
-  get muted(): boolean {
-    return this._muted;
-  }
-
+  get muted() { return this._muted; }
   set muted(val: boolean) {
     this._muted = val;
-    if (val) this.stopVoices();
+    this.syncMix();
+  }
+  get effects() { return !this._muted && this.effectsOn; }
+  get scene(): Scene { return this._muted ? 'off' : this.selectedRoom; }
+  get preferences() {
+    return { muted: this._muted, effects: this.effectsOn, scene: this.selectedRoom };
+  }
+
+  restore(p: SoundPreferences) {
+    this._muted = p.muted === true;
+    this.effectsOn = p.effects !== false;
+    this.selectedRoom = p.scene === 'off' || p.scene === 'fire' ? p.scene : 'rain';
+    if (!this.effectsOn && this.selectedRoom === 'off') {
+      this.effectsOn = true;
+      this._muted = true;
+    }
+    this.syncMix();
+  }
+
+  // The top speaker recalls the previous mix. Turning on just one layer in
+  // settings while muted should never unexpectedly start the other one.
+  toggleEffects() {
+    if (this.effects && this.scene === 'off') this.muted = true;
+    else this.restore({ muted: false, effects: !this.effects, scene: this.scene });
+  }
+  chooseScene(scene: Scene) {
+    if (scene === 'off' && !this.effects) this.muted = true;
+    else this.restore({ muted: false, effects: this.effects, scene });
   }
 
   setVisible(visible: boolean): void {
     this.visible = visible;
-    if (!visible) this.stopVoices();
+    this.syncMix();
+  }
+
+  private syncMix() {
+    const audible = this.visible && !this.interrupted && !this._muted;
+    if (!audible || !this.effectsOn) this.stopVoices();
+    const ctx = audible && this.unlocked ? this.context() : null;
+    const next = ctx ? this.scene : 'off';
+    if (next === this.activeRoom) return;
+    try {
+      if (this.activeRoom !== 'off') this.rooms.get(this.activeRoom)?.setActive(false);
+      this.activeRoom = 'off';
+      if (!ctx || next === 'off' || !ctx.createBuffer) return;
+      if (!this.roomBus) {
+        const bus = ctx.createGain();
+        bus.gain.value = 0.76;
+        bus.connect(ctx.destination);
+        this.roomBus = bus;
+      }
+      let room = this.rooms.get(next);
+      if (!room) {
+        room = new Ambience(ctx, this.roomBus, next);
+        this.rooms.set(next, room);
+      }
+      room.setActive(true);
+      this.activeRoom = next;
+    } catch { /* Some mini-game hosts can decode MP3s but lack procedural audio. */ }
+  }
+
+  private duckRoom() {
+    const gain = this.roomBus?.gain;
+    if (!gain || !this.ctx || this.activeRoom === 'off') return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastDuck < 0.11) return;
+    this.lastDuck = now;
+    try {
+      gain.cancelScheduledValues(now);
+      gain.setTargetAtTime(0.53, now, 0.029);
+      gain.setTargetAtTime(0.76, now + 0.24, 0.27);
+    } catch { /* Automation is optional. */ }
   }
 
   private stopVoices(): void {
@@ -64,10 +156,12 @@ export class MintAudio {
       try { source.stop(); } catch { /* already ended */ }
     }
     this.voices.clear();
+    this.lastCatch = this.lastFidget = this.lastStroke = this.lastDuck = -1;
+    for (const key of Object.keys(this.fidgetReady) as TouchKind[]) this.fidgetReady[key] = 0;
   }
 
   // Count scheduled sounds as well. Some mini-game hosts omit onended.
-  private startVoice(source: AudioScheduledSourceNode, when: number): void {
+  private startVoice(source: AudioScheduledSourceNode, when: number, offset?: number): void {
     if (this.voices.size >= 24) {
       const oldest = this.voices.values().next().value;
       if (oldest) {
@@ -76,11 +170,16 @@ export class MintAudio {
       }
     }
     source.onended = () => this.voices.delete(source);
-    source.start(when);
+    if (offset) (source as AudioBufferSourceNode).start(when, offset);
+    else source.start(when);
     this.voices.add(source);
   }
 
   private ensureContext(): AudioContext | null {
+    return this.effectsOn ? this.context() : null;
+  }
+
+  private context(): AudioContext | null {
     if (this._muted || !this.visible || this.interrupted) return null;
     if (!this.ctx) {
       try {
@@ -107,10 +206,10 @@ export class MintAudio {
         return null;
       }
     }
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx.state === 'suspended' || String(this.ctx.state) === 'interrupted') {
       try { this.ctx.resume?.()?.catch?.(() => {}); } catch { return null; }
     }
-    if (!this.decodingStarted) {
+    if (this.effectsOn && !this.decodingStarted) {
       this.decodingStarted = true;
       this.decodeAllSamples(this.ctx);
     }
@@ -123,14 +222,25 @@ export class MintAudio {
       Number(b.startsWith('ui_click')) - Number(a.startsWith('ui_click')));
     let cursor = 0;
     const batch = () => {
-      if (!this.visible || this._muted || this.interrupted) {
+      if (!this.visible || !this.effects || this.interrupted) {
         this.decodingStarted = false;
         return;
       }
       for (let i = 0; i < 3 && cursor < queue.length; i++) {
         const name = queue[cursor++];
         if (this.buffers.has(name)) continue;
-        const receive = (buf: AudioBuffer) => { if (buf) this.buffers.set(name, buf); };
+        const receive = (buf: AudioBuffer) => {
+          if (!buf || this.buffers.has(name)) return;
+          this.buffers.set(name, buf);
+          // The stored takes include variable room tone before impact. Trim
+          // only the lead-in and keep a millisecond of pre-roll on the attack.
+          if (!buf.getChannelData) return;
+          const data = buf.getChannelData(0);
+          const max = Math.min(data.length, buf.sampleRate * 0.28);
+          let start = 0;
+          while (start < max && Math.abs(data[start]) < 0.036) start++;
+          if (start < max) this.offsets.set(name, Math.max(0, start / buf.sampleRate - 0.001));
+        };
         try {
           const data = decodeBase64ToArrayBuffer(SFX_BASE64[name]);
           const result = ctx.decodeAudioData(data, receive, () => {});
@@ -143,37 +253,52 @@ export class MintAudio {
   }
 
   unlock(): void {
-    this.ensureContext();
+    this.unlocked = true;
+    this.syncMix();
   }
 
-  /** Plays a specific named buffer key (used when an ascending melody must stay pitch-locked to one root take). */
-  private playBufferKey(key: string, gain = 0.85, rate = 1.0, delay = 0, jitter = 0.015): boolean {
-    if (this._muted) return false;
+  private readonly offsets = new Map<string, number>();
+  private playBufferKey(key: string, gain = 0.85, rate = 1, delay = 0, jitter = 0.015, pan = 0): boolean {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxBus) return false;
-
     const buf = this.buffers.get(key);
     if (!buf) return false;
-
     try {
       const src = ctx.createBufferSource();
       src.buffer = buf;
-      if (src.playbackRate) {
-        src.playbackRate.value = Math.max(0.55, Math.min(2, rate * (1 + (Math.random() * 2 - 1) * jitter)));
-      }
+      if (src.playbackRate) src.playbackRate.value = clamp(rate * (1 + (Math.random() * 2 - 1) * jitter), 0.55, 2);
       const g = ctx.createGain();
-      g.gain.value = Math.max(0.05, gain * (1 + (Math.random() * 2 - 1) * jitter * 0.45));
+      g.gain.value = gain * (1 + (Math.random() * 2 - 1) * jitter * 0.45);
       src.connect(g);
-      g.connect(this.sfxBus);
-      this.startVoice(src, ctx.currentTime + delay);
+      if (pan && ctx.createStereoPanner) {
+        const side = ctx.createStereoPanner();
+        side.pan.value = clamp(pan, -1, 1) * 0.58;
+        g.connect(side);
+        side.connect(this.sfxBus);
+      } else g.connect(this.sfxBus);
+      this.startVoice(src, ctx.currentTime + delay, this.offsets.get(key));
       return true;
     } catch {
       return false;
     }
   }
 
+  private grain(kind: FoleyKind, gain: number, rate: number, pan: number, delay = 0): boolean {
+    const ctx = this.ensureContext();
+    if (!ctx?.createBuffer) return false;
+    const previous = this.lastPicked.get(kind) ?? Math.floor(Math.random() * 3);
+    const variant = (previous + 1 + Math.floor(Math.random() * 2)) % 3;
+    this.lastPicked.set(kind, variant);
+    const key = kind + variant;
+    if (!this.buffers.has(key)) {
+      try { this.buffers.set(key, makeFoley(ctx, kind, variant)); }
+      catch { return false; }
+    }
+    return this.playBufferKey(key, gain, rate, delay, 0.034, pan);
+  }
+
   /** Plays a randomized non-repeating take from a Stable Audio 3 cue group with subtle pitch/gain variation. */
-  private playSample(prefix: string, gain = 0.85, rate = 1.0, delay = 0, jitter = 0.045): boolean {
+  private playSample(prefix: string, gain = 0.85, rate = 1.0, delay = 0, jitter = 0.045, pan = 0): boolean {
     if (this._muted) return false;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxBus) return false;
@@ -189,7 +314,7 @@ export class MintAudio {
       key = list[idx];
     }
 
-    return this.playBufferKey(key, gain, rate, delay, jitter);
+    return this.playBufferKey(key, gain, rate, delay, jitter, pan);
   }
 
   private fallbackTone(freq: number, gain: number, dur: number, delay = 0, type: OscillatorType = 'triangle'): void {
@@ -212,111 +337,106 @@ export class MintAudio {
     } catch { /* Audio capability must never block a touch. */ }
   }
 
-  /** Crisp close-mic ceramic poker-chip lift on slot select */
-  playSelect(count = 1): void {
-    const n = Math.min(3, Math.max(1, count));
+  // A small breakaway click leads the roll. Each following edge separates
+  // more quietly as the player's fingers close around the stack.
+  playSelect(count = 1, slot = 2, tier = 1): void {
+    if (!this.ensureContext()) return;
+    this.duckRoom();
+    const pan = slotPan(slot);
+    const n = clamp(count, 1, 10);
+    const pitch = 1.045 - (tier % 7) * 0.018;
+    let delay = 0;
     for (let i = 0; i < n; i++) {
-      const rate = 0.97 + i * 0.065;
-      if (!this.playSample('coin_select', 0.62 - i * 0.10, rate, i * 0.024, 0.035)) {
-        this.fallbackTone(1450 * rate, 0.09, 0.07, i * 0.024, 'sine');
+      const rate = pitch + 0.018 * i;
+      const gain = i ? 0.4 / Math.sqrt(i + 1) : 0.69;
+      if (!this.grain(i === 0 ? 'tap' : 'edge', gain, rate, pan, delay) &&
+          !this.playSample('coin_select', gain, rate, delay, 0.035, pan)) {
+        this.fallbackTone(1450 * rate, gain * 0.12, 0.055, delay, 'sine');
       }
+      delay += 0.016 - 0.006 * i / n;
     }
+    if (n > 2) this.grain('rub', 0.36, 1.02, pan, 0.008);
   }
 
-  /** Soft settled coin tap back into groove on deselect */
-  playDeselect(): void {
-    if (!this.playSample('coin_select', 0.44, 0.84, 0, 0.025)) {
+  playDeselect(slot = 2): void {
+    if (!this.grain('seat', 0.46, 0.87, slotPan(slot)) &&
+        !this.playSample('coin_select', 0.44, 0.84, 0, 0.025, slotPan(slot)))
       this.fallbackTone(960, 0.07, 0.06, 0, 'sine');
+  }
+
+  // Called once per *actual* landing, including partial pours and returns.
+  // The empty groove sounds woody. Subsequent coins hit a metal edge first.
+  playMove(tier: number, slot = 2, depth = 0, kind: 'move' | 'deal' | 'return' = 'move', delay = 0): void {
+    if (!this.ensureContext()) return;
+    this.duckRoom();
+    const pan = slotPan(slot);
+    const rate = 0.98 + depth * 0.019 - (tier % 7) * 0.015;
+    const gain = kind === 'return' ? 0.31 : kind === 'deal' ? 0.51 : 0.69;
+    if (!this.grain(depth ? 'tap' : 'seat', gain, rate, pan, delay) &&
+        !this.playSample('coin_land', gain, rate, delay, 0.036, pan)) {
+      this.fallbackTone(1180 * rate, gain * 0.12, 0.08, delay, 'sine');
+    }
+    if (kind !== 'return' && depth) {
+      this.grain('seat', gain * 0.49, rate * 0.88, pan, delay + 0.009);
     }
   }
 
-  /** Tactile escalating poker-coin landing ripple inside tray slots (balanced headroom -> ZERO clipping!) */
-  playMove(count: number): void {
-    const n = Math.min(7, Math.max(1, count));
-    for (let i = 0; i < n; i++) {
-      const rate = 0.93 + i * 0.052;
-      const delay = i * 0.032; // synced with silky flying coin touchdown!
-      const g = Math.max(0.32, 0.58 - i * 0.035);
-      if (!this.playSample('coin_land', g, rate, delay, 0.035)) {
-        this.fallbackTone(1180 * rate, 0.10, 0.08, delay, 'sine');
-      }
+  playRail(kind: 'brush' | 'target' | 'hinge' | 'close' | 'star', slot: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const pan = slotPan(slot);
+    if (kind === 'brush') this.playFidget('rub', slot % 5, 0.28, pan);
+    else if (kind === 'target') this.grain('tap', 0.32, 1.21, pan);
+    else if (kind === 'star') {
+      this.grain('riffle', 0.51, 1.06, pan, 0.1);
+      this.grain('tap', 0.39, 1.27, pan, 0.169);
+    } else if (kind === 'hinge') {
+      this.grain('felt', 0.69, 0.77, pan);
+    } else if (ctx.currentTime - this.lastCatch > 0.07) {
+      this.lastCatch = ctx.currentTime;
+      this.grain('catch', 0.59, 0.86, pan);
     }
   }
 
   /** Chunky mechanical plunger thock when pressing down the physical 2.5D "发币" button */
   playDealPress(): void {
+    this.grain('catch', 0.51, 0.8, 0);
     if (!this.playSample('deal_press', 0.78, 1.0, 0, 0.03)) {
       this.fallbackTone(240, 0.12, 0.09, 0, 'triangle');
     }
   }
 
-  /** Rapid casino dispenser cascade across dealt slots */
+  // The feed mechanism starts here. The actual drops come from the view.
   playDeal(slotCount: number): void {
-    const playedCascade = this.playSample('deal_cascade', 0.68, 0.98 + Math.min(0.12, slotCount * 0.018), 0.02, 0.025);
-    const n = Math.min(5, Math.max(2, Math.ceil(slotCount * 0.7)));
-    for (let i = 0; i < n; i++) {
-      const rate = 0.95 + i * 0.048;
-      if (!this.playSample('coin_land', playedCascade ? 0.36 : 0.56, rate, 0.28 + i * 0.032, 0.035)) {
-        this.fallbackTone(1100 * rate, 0.08, 0.07, 0.17 + i * 0.042, 'sine');
-      }
-    }
+    this.duckRoom();
+    this.grain('riffle', 0.6, 0.89, 0, 0.016);
+    this.playSample('deal_cascade', 0.48, 0.98 + Math.min(0.12, slotCount * 0.018), 0.032, 0.025);
   }
 
-  /**
-   * 4-Phase Pure-ASMR Wave-Ripple Merge Choreography (ZERO musical chords / chimes!):
-   * - 0.00..0.19s: 10 silky crisp ceramic-domino/glass-bead `wave_tick` snaps (19ms apart) rising smoothly in brightness (`0.84 -> 1.24`),
-   *   locked to one tactile take per wave for a buttery rapid tile-riffle feel.
-   * - 0.39s: Juicy hollow cork/bubble POP + glossy mahjong ceramic snap (`coin_merge_pop`),
-   *   followed +40ms by airy crisp glass-bead & porcelain scatter shimmer (`coin_merge`).
-   */
-  playMerge(tier: number, isNewTier = false, startDelay = 0): void {
+  playMerge(tier: number, isNewTier = false, slot = 2): void {
+    if (!this.ensureContext()) return;
+    this.duckRoom();
+    const pan = slotPan(slot);
     const tierShift = Math.min(1.12, 0.96 + ((tier - 1) % 8) * 0.022);
-    // Lock one tactile wave_tick take for all 10 coins in this sweep so the rapid riffle feels unified and crisp.
-    const waveList = this.variantsByPrefix.get('wave_tick');
-    let waveKey = 'wave_tick_1';
-    if (waveList && waveList.length > 0) {
-      let idx = Math.floor(Math.random() * waveList.length);
-      if (waveList.length > 1 && this.lastPicked.get('wave_tick') === idx) {
-        idx = (idx + 1) % waveList.length;
-      }
-      this.lastPicked.set('wave_tick', idx);
-      waveKey = waveList[idx];
-    }
-
+    // Each stamp lights at 19 ms intervals. Alternate a light edge and
+    // a heavier contact, then give the collapse its own central impact.
     for (let i = 0; i < 10; i++) {
       const t = i / 9;
-      const delay = startDelay + i * 0.019;
-      // Smooth non-musical tactile pitch glide (0.84 -> 1.24) like brushing fingers across 10 glossy ceramic tiles
-      const rate = Math.min(1.55, (0.84 + t * 0.40) * tierShift);
-      const gain = 0.28 + t * 0.24;
-      if (!this.playBufferKey(waveKey, gain, rate, delay, 0.012)) {
+      const delay = i * 0.019;
+      const rate = (0.86 + t * 0.37) * tierShift;
+      const gain = (0.26 + t * 0.22) * (i % 2 ? 1 : 0.84);
+      if (!this.grain(i % 3 ? 'edge' : 'tap', gain, rate, pan, delay) &&
+          !this.playSample('wave_tick', gain, rate, delay, 0.012, pan))
         this.fallbackTone(1100 * rate, 0.04, 0.025, delay, 'triangle');
-      }
     }
+    this.grain('riffle', 0.4, 0.82, pan, 0.26);
+    this.grain('seat', 0.58, 0.93, pan, 0.39);
 
-    // Phase 3 Starburst apex (startDelay + 0.39s): Juicy ASMR bubble-cork POP + mahjong ceramic snap!
-    const popOk = this.playSample(
-      'coin_merge_pop',
-      isNewTier ? 0.94 : 0.84,
-      Math.min(1.14, 0.98 + ((tier - 1) % 6) * 0.024),
-      startDelay + 0.39,
-      0.025,
-    );
-    // +40ms airy crisp glass-bead & ceramic scatter shimmer tail
-    const sparkleOk = this.playSample(
-      'coin_merge',
-      isNewTier ? 0.54 : 0.42,
-      Math.min(1.15, tierShift),
-      startDelay + 0.43,
-      0.03,
-    );
-    // Extra crisp tactile poker-chip cascade sparkle when unlocking a brand-new highest coin tier
-    if (isNewTier) {
-      this.playSample('deal_cascade', 0.30, 1.22, startDelay + 0.47, 0.025);
-    }
-    if (!popOk && !sparkleOk) {
-      this.fallbackTone(420, 0.09, 0.045, startDelay + 0.39, 'triangle');
-    }
+    const pop = this.playSample('coin_merge_pop', isNewTier ? 0.76 : 0.67,
+      0.98 + ((tier - 1) % 6) * 0.024, 0.39, 0.025, pan);
+    const scatter = this.playSample('coin_merge', isNewTier ? 0.59 : 0.46, tierShift, 0.43, 0.03, pan * 0.5);
+    if (isNewTier) this.playSample('deal_cascade', 0.26, 1.22, 0.47, 0.025);
+    if (!pop && !scatter) this.grain('riffle', 0.58, 1.13, pan, 0.422);
   }
 
   /** Crisp low double-tap on invalid tap/move (stays 100% cohesive with SA3 tactile wood/acrylic timbre) */
@@ -378,36 +498,48 @@ export class MintAudio {
     }
   }
 
-  /** Crisp tactile brass padlock snap + oiled maple wood shutter slide open (ZERO chime!) */
-  playSlotUnlock(): void {
-    if (!this.playSample('slot_unlock', 0.95, 1.0, 0, 0.03)) {
+  playSlotUnlock(slot = 2): void {
+    const pan = slotPan(slot);
+    if (!this.playSample('slot_unlock', 0.77, 1, 0, 0.03, pan) &&
+        !this.grain('catch', 0.78, 1.06, pan))
       this.fallbackTone(720, 0.06, 0.035, 0, 'triangle');
-    }
   }
 
-  /** Contacts on the lobby display. Move events can be faster than a display frame. */
-  playFidget(kind: 'coin' | 'wood' | 'lid' | 'felt', tone: number, strength: number): void {
+  /** A slide crossing adjacent grooves emits edges even between frames.
+   * Friction and settling have separate cooldowns from the initial attack. */
+  playFidget(kind: TouchKind, tone: number, strength: number, pan = 0): void {
     if (!Number.isFinite(strength) || strength < 0.055 || !Number.isFinite(tone)) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    if (now - this.lastFidget < 0.037 || now < this.fidgetReady[kind]) return;
+    const primary = kind === 'coin' || kind === 'lid' || kind === 'wood' || kind === 'felt';
+    // A single coalesced swipe can visit all five grooves. Keep the order
+    // within that frame, bounding the entire sound queue to 48 ms.
+    const delay = Math.max(0, this.fidgetReady[kind] - now);
+    if (primary && now - this.lastFidget < 0.034) return;
+    if (delay > (primary || kind === 'rub' ? 0 : 0.048)) return;
+    if (primary) this.lastFidget = now;
     const energy = Math.sqrt(Math.min(1, strength));
-    const edge = Math.abs(Math.trunc(tone)) % 7;
-    const soft = kind === 'felt';
-    const coin = kind === 'coin';
-    const lid = kind === 'lid';
-    this.lastFidget = now;
-    this.fidgetReady[kind] = now + (coin ? 0.058 : lid ? 0.167 : soft ? 0.128 : 0.09);
-    const cue = coin ? 'coin_land' : lid ? 'slot_unlock' : soft ? 'wave_tick' : 'deal_press';
-    const gain = (coin ? 0.51 : lid ? 0.47 : soft ? 0.14 : 0.35) * energy;
-    const rate = (coin ? 0.93 : lid ? 0.81 : soft ? 0.67 : 0.74) + 0.026 * edge + energy * 0.065;
-    if (!this.playSample(cue, gain, rate, 0, 0.026))
-      this.fallbackTone((coin ? 910 : lid ? 470 : soft ? 178 : 280) * rate, gain * 0.16, 0.065, 0, 'sine');
+    const rate = 0.89 + 0.026 * (Math.abs(Math.trunc(tone)) % 7) + energy * 0.067;
+    const [voice, interval, gain, pitch, sample] = contacts[kind];
+    this.fidgetReady[kind] = now + delay + interval;
+    if (energy > 0.75) this.duckRoom();
+    const g = gain * energy * (1 - 6 * delay);
+    if (kind === 'rub' && now - this.lastStroke > 0.063) {
+      this.lastStroke = now;
+      this.grain('rub', energy * 0.4, rate * (0.76 + 0.4 * energy), pan);
+    }
+    // When the next rim is already under the finger, use its short single
+    // edge instead of stacking several full rolls of four impacts.
+    const sound = kind === 'rim' && delay ? 'edge' : voice;
+    if (!this.grain(sound, g, rate * pitch, pan, delay) &&
+        !this.playSample(sample, g * 0.86, rate * pitch, delay, 0.026, pan))
+      this.fallbackTone((kind === 'coin' || kind === 'rim' ? 1040 : 295) * rate, g * 0.14, 0.046, delay, 'sine');
   }
 
   /** Cork pop and coin cascade, then a light chip landing as the medal settles. */
   playVictory(): void {
+    this.duckRoom();
     if (this.playSample('stage_win', 0.95, 1.0, 0.03, 0.02)) {
       this.playSample('coin_land', 0.38, 1.13, 0.29, 0.015);
     } else {
@@ -419,7 +551,7 @@ export class MintAudio {
 
   /** Crisp dry ivory-chip UI click */
   playButton(): void {
-    if (!this.playSample('ui_click', 0.82, 1.02, 0, 0.045)) {
+    if (!this.playSample('ui_click', 0.78, 1.02, 0, 0.045) && !this.grain('catch', 0.52, 1.21, 0)) {
       this.fallbackTone(1320, 0.08, 0.045, 0, 'sine');
     }
   }

@@ -8,6 +8,79 @@ afterEach(() => {
 });
 
 describe('Sound feedback on mini-game hosts', () => {
+  it('keeps the master, effects and environment independent across saves and legacy mute flags', () => {
+    const a = new MintAudio();
+    a.restore({ muted: true });
+    expect([a.muted, a.effects, a.scene]).toEqual([true, false, 'off']);
+    a.muted = false;
+    expect([a.effects, a.scene]).toEqual([true, 'rain']);
+    a.chooseScene('fire');
+    a.toggleEffects();
+    a.muted = true;
+    const b = new MintAudio();
+    b.restore(a.preferences);
+    expect([b.muted, b.effects, b.scene]).toEqual([true, false, 'off']);
+    b.muted = false;
+    expect([b.effects, b.scene]).toEqual([false, 'fire']);
+    b.chooseScene('off');
+    expect(b.muted).toBe(true);
+    b.toggleEffects();
+    expect([b.muted, b.effects, b.scene]).toEqual([false, true, 'off']);
+    b.toggleEffects();
+    b.chooseScene('rain');
+    expect([b.muted, b.effects, b.scene]).toEqual([false, false, 'rain']);
+  });
+
+  it('starts only on interaction, loops independently of effects, and handles hide during an interruption', () => {
+    vi.useFakeTimers();
+    const callbacks: Record<string, () => void> = {};
+    const playing = new Set<{ loop: boolean }>();
+    const loops = () => [...playing].filter(s => s.loop).length;
+    const context = {
+      currentTime: 1, sampleRate: 24000, destination: {},
+      createGain: () => ({ connect() {}, gain: { value: 1 } }),
+      createBuffer: (n: number, length: number) => {
+        const samples = Array.from({length: n}, () => new Float32Array(length));
+        return { getChannelData: (c: number) => samples[c] };
+      },
+      createBufferSource: () => ({
+        loop: false, connect() {}, start() { playing.add(this); }, stop() { playing.delete(this); },
+      }),
+    };
+    const factory = vi.fn(() => context);
+    vi.stubGlobal('wx', {
+      createWebAudioContext: factory,
+      base64ToArrayBuffer: () => new ArrayBuffer(1),
+      onAudioInterruptionBegin: (cb: () => void) => { callbacks.interrupt = cb; },
+      onAudioInterruptionEnd: (cb: () => void) => { callbacks.back = cb; },
+    });
+    const audio = new MintAudio();
+    audio.restore({ muted: false, scene: 'fire' });
+    audio.setVisible(true);
+    expect(factory).not.toHaveBeenCalled();
+    audio.unlock();
+    audio.unlock();
+    vi.runAllTimers();
+    expect(loops()).toBe(2);
+    audio.playSelect(5);
+    expect(playing.size).toBeGreaterThan(2);
+    audio.toggleEffects();
+    audio.playFidget('coin', 2, 1);
+    expect(playing.size).toBe(2);
+    callbacks.interrupt();
+    audio.setVisible(false);
+    callbacks.back();
+    expect(playing.size).toBe(0);
+    audio.setVisible(true);
+    expect(loops()).toBe(2);
+    audio.chooseScene('rain');
+    vi.runAllTimers();
+    expect(loops()).toBe(2);
+    audio.muted = true;
+    expect(playing.size).toBe(0);
+    expect(factory).toHaveBeenCalledOnce();
+  });
+
   it('decodes incrementally, supports callbacks and caps pending merge sounds', () => {
     vi.useFakeTimers();
     const callbacks: Record<string, () => void> = {};
