@@ -1,4 +1,5 @@
 declare const __DEV__: boolean;
+declare const __GM_ENABLED__: boolean;
 declare const __BUILD__: string;
 declare const GameGlobal: any;
 declare const wx: any;

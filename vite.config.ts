@@ -21,6 +21,7 @@ export default defineConfig(({ command }) => ({
     dedupe: ['three'],
   },
   define: {
+    __GM_ENABLED__: JSON.stringify(process.env.GAME_GM !== '0'),
     __DEV__: JSON.stringify(command === 'serve'),
     __BUILD__: JSON.stringify(stamp()),
   },

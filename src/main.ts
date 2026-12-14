@@ -18,6 +18,7 @@ import {
   type GameEvent,
   type MoveHintResult,
 } from './core/types';
+import { Preview, type Profile } from './preview';
 import { G, HAS_DOM, initPlatform, VIBE } from './platform/index';
 import { createRewardedVideo } from './platform/rewarded';
 import { toolNames } from './present/enamel/rack';
@@ -36,7 +37,8 @@ interface StoredSave {
 function bootstrap(): void {
   const plat = initPlatform();
   const audio = new MintAudio();
-  const engine = new PocketSortEngine();
+  let engine = new PocketSortEngine();
+  const gm = __GM_ENABLED__ ? new Preview() : undefined;
   const playVideo = createRewardedVideo(plat.name);
   let videoStatus: VideoStatus = playVideo ? 'ready' : 'off';
 
@@ -53,7 +55,7 @@ function bootstrap(): void {
   if (typeof saved?.muted === 'boolean') audio.muted = saved.muted;
   if (typeof saved?.vibration === 'boolean') VIBE.on = saved.vibration;
   if (saved?.progress) engine.importProgress(saved.progress);
-  const journal = readJournal(saved?.journal, engine.lastOpenedTier, engine.completedCalendars);
+  let journal = readJournal(saved?.journal, engine.lastOpenedTier, engine.completedCalendars);
 
   // URL parameter overrides (?play=1, ?mode=calendar&cal=10, ?campaign=full&stage=44)
   if (HAS_DOM && typeof location !== 'undefined') {
@@ -64,12 +66,12 @@ function bootstrap(): void {
     const campParam = qs.get('campaign');
     const stageParam = qs.get('stage');
 
-    if (modeParam === 'calendar' || calParam !== null) {
+    if (__GM_ENABLED__ && (modeParam === 'calendar' || calParam !== null)) {
       preview = true;
       const idx = Math.max(1, Math.min(CALENDAR_LEVELS.length, parseInt(calParam || '1', 10) || 1));
       engine.startCalendarLevel(idx);
       showTitle = false;
-    } else if (campParam || stageParam !== null) {
+    } else if (__GM_ENABLED__ && (campParam || stageParam !== null)) {
       preview = true;
       const cid = knownCampaign(campParam) ? campParam : engine.campaignId;
       const stg = Math.min(1_000_000, Math.max(0, parseInt(stageParam || '0', 10) || 0));
@@ -80,7 +82,7 @@ function bootstrap(): void {
 
   const persist = () => {
     // Preview links, QA board jumps and GM sessions never replace the player's save.
-    if (preview) return;
+    if (preview || gm?.active) return;
     const data: StoredSave = {
       muted: audio.muted,
       vibration: VIBE.on,
@@ -371,7 +373,28 @@ function bootstrap(): void {
     } else if (engine.rentToContinue('video')) syncAll();
   };
 
-  const runButton = (hit: HitRegion2D) => {
+  const switchProfile = (profile: Profile) => {
+    cancelInput();
+    engine = profile.engine;
+    journal = profile.journal;
+    showTitle = profile.showTitle;
+    audio.muted = profile.muted;
+    VIBE.on = profile.vibration;
+    dayResult = profile.dayResult;
+    drawerOpen = false;
+    slotOffer = undefined;
+    purchase = BoosterType.None;
+    lastTool = BoosterType.None;
+    activeHint = null;
+    view.setHintSlots(null);
+    view.setQaGoalsOverride(null);
+    journalReceipt = '';
+    idleTime = 0;
+    controls = makeControls();
+    syncAll();
+  };
+
+  const runButton = (hit: HitRegion2D): void => {
     if (videoStatus === 'playing') return;
     if (purchase) {
       const buy = purchase;
@@ -386,6 +409,45 @@ function bootstrap(): void {
     if (hit.id === 'buy_tool' || hit.id === 'cancel_tool') return;
     if ((hit.id === 'booster' || hit.id === 'btn_hint') && !playable()) return;
     if (hit.id !== 'drawer_noop') audio.playButton();
+    if (__GM_ENABLED__ && gm && hit.id.startsWith('gm_')) {
+      if ((hit.id === 'gm_badge' && gm.active && !drawerOpen) ||
+          (hit.id === 'gm_open' && drawerOpen && drawerTab === 'settings')) {
+        drawerOpen = true;
+        gm.select(engine);
+        drawerTab = 'gm';
+        return;
+      }
+      if (!drawerOpen || drawerTab !== 'gm') return;
+      switch (hit.id) {
+        case 'gm_main': gm.calendar = false; break;
+        case 'gm_calendar': gm.calendar = true; break;
+        case 'gm_step': gm.step(hit.payload); break;
+        case 'gm_fresh':
+        case 'gm_copy':
+        case 'gm_jump': {
+          const action = hit.id === 'gm_fresh' ? 'fresh' : hit.id === 'gm_copy' ? 'copy' : 'jump';
+          if (action === 'copy' && gm.active) break;
+          switchProfile(gm.start({ engine, journal, showTitle, muted: audio.muted, vibration: VIBE.on, dayResult }, action));
+          if (action === 'copy') drawerOpen = true;
+          break;
+        }
+        case 'gm_return': {
+          const original = gm.restore();
+          if (original) switchProfile(original);
+          break;
+        }
+        case 'gm_gold':
+        case 'gm_tools':
+        case 'gm_no_gold':
+        case 'gm_no_tools':
+          if (gm.active) {
+            gm.adjust(engine, hit.id);
+            syncAll();
+          }
+          break;
+      }
+      return;
+    }
     switch (hit.id) {
       case 'title_start_main':
         showTitle = drawerOpen = false;
@@ -572,7 +634,7 @@ function bootstrap(): void {
     }
   };
 
-  const controls = new TableControls(engine, view, {
+  const makeControls = (): TableControls => new TableControls(engine, view, {
     snapshot: () => current,
     playing: playable,
     sync: syncAll,
@@ -598,6 +660,7 @@ function bootstrap(): void {
     },
   });
 
+  let controls = makeControls();
   const cancelInput = () => {
     controls.cancel();
     dealKeyDown = false;
@@ -695,7 +758,7 @@ function bootstrap(): void {
     toast = null;
     idleTime = 0;
   };
-  G.__POCKET_SORT_QA__ = {
+  if (__GM_ENABLED__) G.__POCKET_SORT_QA__ = {
     isReady: () => view.isReady(),
     renderer: view.rendererKind,
     getState: () => ({
@@ -706,6 +769,8 @@ function bootstrap(): void {
       muted: audio.muted,
       vibration: VIBE.on,
       pressing: controls.busy,
+      trial: !!gm?.active,
+      trialLevel: gm?.level,
       purchase,
       snap: engine.getSnapshot(),
       activeHint,
@@ -899,7 +964,8 @@ function bootstrap(): void {
       completedCalendars: engine.completedCalendars,
       pausedDays: engine.pausedDays,
       journal, journalPage, journalReceipt, day, dayResult, slotOffer,
-      saveNotice: preview ? '试玩模式 · 本次进度不保存' : saveSlot.notice,
+      gm,
+      saveNotice: preview || gm?.active ? '试玩模式 · 本次进度不保存' : saveSlot.notice,
       activeHint,
       purchase,
       toast,

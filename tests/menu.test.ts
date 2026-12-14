@@ -3,9 +3,10 @@ import { CALENDAR_LEVELS } from '../src/core/data/calendarLevels';
 import { PocketSortEngine } from '../src/core/engine';
 import { readJournal } from '../src/core/journal';
 import { layoutFor } from '../src/present/enamel/layout';
+import { Preview } from '../src/preview';
 import { drawMenu, menuTab, MenuMotion, type DrawerTab } from '../src/present/menu';
 
-function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true, gold = 120) {
+function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true, gold = 120, gm?: Preview) {
   const layout = layoutFor(320, 568, { left: 0, top: 82, right: 0, bottom: 28 });
   const hits: Array<{ id: string; payload: unknown; x: number; y: number; w: number; h: number }> = [];
   // Capture actual hit registration, including the scale around the panel centre.
@@ -36,6 +37,7 @@ function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true
       day: 1,
       pausedDays: new Map(),
       saveNotice: '',
+      gm,
       vibration: true,
       muted: false,
       drawerOpen: open,
@@ -83,6 +85,32 @@ describe('Player menu', () => {
     expect(pause.some((t) => t.payload === 'retry')).toBe(true);
     expect(pause.some((t) => t.id === 'btn_restart')).toBe(false);
     expect(targets('retry').some((t) => t.id === 'btn_restart')).toBe(true);
+  });
+
+  it('only registers trial controls in enabled builds, and resource actions only inside a trial', () => {
+    const gm = new Preview();
+    const visible = (tab: DrawerTab, lobby: boolean) => targets(tab, lobby, 0, 1, true, 120, gm);
+    for (const home of [true, false]) {
+      expect(visible('settings', home).some(h => h.id === 'gm_open')).toBe(__GM_ENABLED__);
+      const first = visible('gm', home);
+      expect(first.some(h => h.id === 'gm_gold')).toBe(false);
+      expect(first.some(h => h.id === 'gm_copy')).toBe(__GM_ENABLED__);
+    }
+    const engine = new PocketSortEngine();
+    gm.start({ engine, journal: readJournal(undefined, 2, new Set()), dayResult: '', muted: false,
+      vibration: true, showTitle: false }, 'fresh');
+    const buttons = visible('gm', false).filter(h => h.id.startsWith('gm_'));
+    if (!__GM_ENABLED__) return expect(buttons).toHaveLength(0);
+    for (const id of ['gm_gold', 'gm_tools', 'gm_no_gold', 'gm_no_tools', 'gm_return', 'gm_fresh', 'gm_jump'])
+      expect(buttons.find(h => h.id === id)).toBeDefined();
+    buttons.forEach((hit, i) => {
+      expect(hit.y).toBeGreaterThan(81);
+      expect(hit.y + hit.h).toBeLessThan(541);
+      for (const other of buttons.slice(i + 1)) {
+        expect(hit.x + hit.w <= other.x || other.x + other.w <= hit.x ||
+          hit.y + hit.h <= other.y || other.y + other.h <= hit.y).toBe(true);
+      }
+    });
   });
 
   it('opens instructions from settings and returns without restarting a board', () => {

@@ -11,9 +11,9 @@ import { button, cabinet, crest, stud, trimHeld } from './enamel/trim';
 import { menuBounds } from './enamel/layout';
 import type { LayoutMetrics, Render2DState } from './view2d';
 
-export type DrawerTab = 'settings' | 'calendar' | 'day' | 'campaign' | 'retry' | 'help' | 'tools' | 'obstacles' | 'journal' | 'slot';
+export type DrawerTab = 'settings' | 'gm' | 'calendar' | 'day' | 'campaign' | 'retry' | 'help' | 'tools' | 'obstacles' | 'journal' | 'slot';
 export const GM =
-  HAS_DOM && typeof location !== 'undefined' && new URLSearchParams(location.search).get('gm') === '1';
+  __GM_ENABLED__ && HAS_DOM && typeof location !== 'undefined' && new URLSearchParams(location.search).get('gm') === '1';
 export const calendarsPerPage = 20;
 const ink = '#0e413c',
   ivory = '#fff4d6',
@@ -23,7 +23,7 @@ type Context = CanvasRenderingContext2D;
 type MenuState = Pick<
   Render2DState,
   'showTitle' | 'drawerOpen' | 'calendarPage' | 'completedCalendars' | 'pausedDays' | 'muted' | 'vibration'
-  | 'journal' | 'journalPage' | 'journalReceipt' | 'day' | 'slotOffer' | 'saveNotice'
+  | 'gm' | 'journal' | 'journalPage' | 'journalReceipt' | 'day' | 'slotOffer' | 'saveNotice'
 > & { snap: EngineSnapshot };
 
 function dot(c: Context, x: number, y: number, r: number, fill: string | CanvasGradient) {
@@ -124,7 +124,7 @@ export function drawLobby(p: Paint, L: LayoutMetrics, st: Render2DState, after: 
   const size = Math.min(W * 0.145, room * (showTip ? 0.49 : 0.66));
   wordmark(p, cx, after + room * (showTip ? 0.36 : 0.465), size);
   const goal = st.snap.goals[0];
-  const tip = st.saveNotice || (goal && st.snap.playerLevel > 1
+  const tip = (!st.gm?.active && st.saveNotice) || (goal && st.snap.playerLevel > 1
     ? '本关还需  ' + goal.remaining + ' 枚 ' + goal.coinTier + ' 号币'
     : '集齐 10 枚同色硬币，合成升级');
   if (showTip) p.text(tip, cx, after + room * 0.81, Math.min(16, W * 0.04, room * 0.19), ivory, W * 0.88);
@@ -452,22 +452,23 @@ function secondary(p: Paint, x: number, y: number, w: number, home: boolean) {
 // Normalize the two special tabs before both painting and hit registration.
 // A stale QA state must never expose campaign resets in a regular session.
 export function menuTab(tab: DrawerTab, lobby: boolean, debug: boolean): DrawerTab {
-  if ((tab === 'campaign' && !debug) || (tab === 'retry' && lobby)) return 'settings';
+  if ((tab === 'gm' && !__GM_ENABLED__) || (tab === 'campaign' && !debug) || (tab === 'retry' && lobby)) return 'settings';
   return tab;
 }
 
 export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: number, requested: DrawerTab, motion?: MenuMotion) {
-  const tab = menuTab(requested, st.showTitle, GM);
+  const gm = __GM_ENABLED__ ? st.gm : undefined;
+  const tab = menuTab(requested === 'gm' && !gm ? 'settings' : requested, st.showTitle, GM);
   const help = tab === 'help' || tab === 'tools' || tab === 'obstacles';
   const calendar = tab === 'calendar',
-    debug = tab === 'campaign',
+    debug = __GM_ENABLED__ && tab === 'campaign',
     retry = tab === 'retry',
     day = tab === 'day',
     journal = tab === 'journal',
     slot = tab === 'slot';
   const c = p.c;
-  const height = help ? 464 : calendar ? 470 : debug ? 456 : retry ? 274 : day ? 358 :
-    journal ? 450 : slot ? 302 : st.showTitle ? 350 : 414;
+  const height = tab === 'gm' ? (gm?.active ? 526 : 490) : help ? 464 : calendar ? 470 : debug ? 456 : retry ? 274 : day ? 358 :
+    journal ? 450 : slot ? 302 : (st.showTitle ? 350 : 414) + (gm ? 52 : 0);
   const bounds = menuBounds(L, height);
   const { x, w } = bounds;
   // Only the date grid and instructions have flexible row spacing.
@@ -490,7 +491,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   c.translate(-cx, -cy);
   hit('drawer_noop', x, y, w, h);
   cabinet(c, x, y, w, h, true);
-  const title = day ? '日历 ' + st.day : journal ? '藏币册' : slot ? '提前开槽' : help
+  const title = __GM_ENABLED__ && tab === 'gm' ? 'GM 验收' : day ? '日历 ' + st.day : journal ? '藏币册' : slot ? '提前开槽' : help
     ? '玩法说明'
     : calendar
       ? '日历挑战'
@@ -520,7 +521,46 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   hit('close_drawer', closeX - 22, y + 11, 44, 44);
   const left = x + 23,
     width = w - 46;
-  if (journal) {
+  if (__GM_ENABLED__ && gm && tab === 'gm') {
+    const gap = 10, half = (width - gap) / 2;
+    const action = (id: string, label: string, px: number, dy: number, bw: number, on = false, payload?: number) => {
+      p.choice(px, y + dy, bw, 42, label, on);
+      hit(id, px, y + dy, bw, 42, payload);
+    };
+    const stock = Object.values(st.snap.boosterCounts).reduce((sum, n) => sum + n, 0);
+    const label = gm.active ? '试玩中' : '原存档';
+    p.text(label + '    金币 ' + st.snap.gold + '    道具 ' + stock, cx, y + 77, 16, ivory, width);
+    primary(p, left, y + 99, half, 46, '全新试玩');
+    hit('gm_fresh', left, y + 99, half, 46);
+    action(gm.active ? 'gm_return' : 'gm_copy', gm.active ? '退出试玩' : '复制原档试玩', left + half + gap, 101, half);
+    p.text('试玩不写入原档，刷新后自动恢复', cx, y + 165, 14, gold, width);
+    action('gm_main', '主线选关', left, 189, half, !gm.calendar);
+    action('gm_calendar', '日历选关', left + half + gap, 189, half, gm.calendar);
+    const cell = Math.min(52, (width - 78) / 4);
+    for (const [i, step] of [-10, -1, 1, 10].entries()) {
+      const bx = i < 2 ? left + (cell + 5) * i : left + width - cell - (cell + 5) * (3 - i);
+      const available = step < 0 ? gm.level > 1 : gm.level < gm.limit;
+      c.save();
+      if (!available) c.globalAlpha *= 0.45;
+      p.choice(bx, y + 242, cell, 42, (step > 0 ? '+' : '') + step, false);
+      if (available) hit('gm_step', bx, y + 242, cell, 42, step);
+      c.restore();
+    }
+    p.text(String(gm.level), cx, y + 263, 23, ivory, width - 4 * cell - 18);
+    primary(p, left, y + 295, width, 46, gm.calendar ? '试玩日历 ' + gm.level : '试玩第 ' + gm.level + ' 关');
+    hit('gm_jump', left, y + 295, width, 46);
+    if (gm.active) {
+      action('gm_gold', '金币 +1000', left, 357, half);
+      action('gm_no_gold', '金币清零', left + half + gap, 357, half);
+      action('gm_tools', '道具各 +5', left, 409, half);
+      action('gm_no_tools', '清空道具', left + half + gap, 409, half);
+    } else {
+      p.text('进入试玩后可加金币、补道具或清空资源', cx, y + 382, 14, gold, width);
+    }
+    p.choice(left, y + h - 65, width, 42, gm.active ? '继续试玩' : '返回设置', gm.active);
+    if (gm.active) hit('close_drawer', left, y + h - 65, width, 42);
+    else hit('drawer_tab', left, y + 425, width, 42, 'settings');
+  } else if (journal) {
     const book = st.journal;
     const page = st.journalPage;
     const start = page * PAGE_SIZE;
@@ -714,7 +754,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
       p.choice(bx, py - 17, 78, 34, d < 0 ? '上一页' : '下一页', true);
       hit('cal_page', bx, py - 21, 78, 42, next);
     }
-  } else if (debug) {
+  } else if (__GM_ENABLED__ && debug) {
     const list = Object.values(CAMPAIGNS);
     const gap = 8;
     const row = (h - 144) / (list.length + 1);
@@ -769,7 +809,11 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
       prize.type === WinStreakRewardType.HighTierCoin ? '高阶币' : '连胜奖励';
     const info = st.showTitle ? '进度自动保存在本机' : st.snap.mode === GameMode.CalendarSingle ?
       '可以随时回到日历继续挑战' : '发币前再合成 ' + (prize.merges - streak.mergesCount) + ' 次可获' + name;
-    p.text(st.saveNotice || info, cx, y + 248, 14, gold, width);
+    if (__GM_ENABLED__ && gm) {
+      p.choice(left, y + 232, width, 42, gm.active ? 'GM 验收 · 试玩中' : 'GM 验收', gm.active);
+      hit('gm_open', left, y + 232, width, 42);
+    }
+    p.text(st.saveNotice || info, cx, y + (gm ? 300 : 248), 14, gold, width);
     primary(p, left, mainY, width, 50, st.showTitle ? '完成' : '继续游戏', !st.showTitle);
     hit('close_drawer', left, mainY, width, 50);
     if (!st.showTitle) {

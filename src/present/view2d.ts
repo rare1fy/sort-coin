@@ -87,6 +87,7 @@ export interface Render2DState {
   dayResult: string;
   slotOffer?: { index: number; price: number };
   saveNotice: string;
+  gm?: import('../preview').Preview;
   activeHint: MoveHintResult | null;
   toast: ToastBanner | null;
   purchase: BoosterType;
@@ -2049,6 +2050,9 @@ export class TableView {
         st.journal.claimed,
         st.journalReceipt,
         st.saveNotice,
+        st.gm?.active,
+        st.gm?.calendar,
+        st.gm?.level,
         s.calendarStatus,
         s.isNoMoreMoves,
         st.videoStatus,
