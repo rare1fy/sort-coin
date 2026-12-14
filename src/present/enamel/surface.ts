@@ -162,7 +162,7 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
     side: T.DoubleSide,
     uniforms: {
       shade: { value: shade }, grain: { value: grain }, label: { value: label }, press: { value: 0 },
-      coinShadows: { value: new T.Vector4() },
+      coinShadows: { value: new T.Vector4() }, latchPress: { value: 0 },
       lidClock: { value: 0 }, lidShadows: { value: new Float32Array(15 * 4) },
     },
     vertexShader: `
@@ -170,6 +170,7 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
     attribute vec4 info;
     varying vec4 data;
     uniform vec4 lidShadows[15];
+    uniform float latchPress;
     varying vec4 shutter;
     varying vec3 p,n,v;
     void main() {
@@ -185,6 +186,7 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
       // The sprung lining drops clear of the blade, then follows it back
       // up from below. Its perimeter stays inside the maple walls.
       vec3 local=position;
+      if(abs(info.x-${Finish.Clasp}.)<.5) local.y+=latchPress*info.y;
       if(shutter.w>0.) local.z=mix(local.z,${0.025 - DEPTH},min(1.,1.22*shutter.w));
       vec4 w=model*vec4(local,1.);
       if(abs(info.x-${Finish.Velvet}.)>.5) shutter.x=w.z;

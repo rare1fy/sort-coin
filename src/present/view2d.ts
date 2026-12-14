@@ -424,12 +424,13 @@ export class TableView {
       !this.mergeAnims.length && !this.flipAnims.size && !this.hammerAnims.length && !this.pendingFinale &&
       !this.showcase?.moving && this.drawerBlend < 0.05;
   }
-  lobbyPointer(type: string, id: number, x: number, y: number) {
+  lobbyPointer(type: string, id: number, x: number, y: number, time: number) {
     const display = this.showcase;
     if (!display || this.drawerBlend > 0.01 || this.modalBlend > 0.01) return false;
     if (type === 'down' && this.hitTest(x, y)) return false;
     if (type !== 'down' && !display.interacting) return false;
-    display.pointer(this.layout as EnamelLayout, type, id, x, y);
+    display.pointer(this.layout as EnamelLayout, type, id, x, y, time);
+    this.idleFrame = '';
     this.idleUpdate = false;
     return true;
   }
@@ -1471,7 +1472,8 @@ export class TableView {
     this.frameSeconds = dt;
     const display = this.showcase;
     const moving = !!display?.moving;
-    if (display?.shown && !st?.drawerOpen) display.advance(dt);
+    if (display?.shown && !st?.drawerOpen)
+      display.advance(dt, !!this.pressed || this.drawerBlend > 0 || this.modalBlend > 0);
     if (moving && !display?.moving) { this.revision++; this.rack = undefined; }
     if (st && this.inLobby !== st.showTitle) {
       this.inLobby = st.showTitle;
@@ -2051,13 +2053,14 @@ export class TableView {
         this.shadeMoving;
       const pulse =
         HAS_DOM &&
+        !st.showTitle &&
         !st.drawerOpen &&
         !this.modalBlend &&
         !st.purchase &&
         !this.grip &&
         s.selectedSlot !== null;
       const paint =
-        (motion && this.overlayOnCoins) ||
+        (motion && !st.showTitle && this.overlayOnCoins) ||
         this.particles.some((p) => p.kind === 'sprite') ||
         this.lockShake.size ||
         this.focusMoving ||
@@ -2139,7 +2142,9 @@ export class TableView {
         ((s.mode === GameMode.MainCampaign && !display?.reduced && !this.prompt(s) && emblemAwake(st.clock)) ||
           rentLidIndex(s) >= 0 || s.slots.some(slot =>
           slot.state === SlotState.Free || slot.state === SlotState.Purchaseable || slot.state === SlotState.Completed));
-      const tick = frame && liveBadge ? frame + '/' + Math.floor(st.clock * 18) : frame;
+      // Camera-only frames reuse the title, buttons and hit regions.
+      const tick = frame && st.showTitle && display ? frame + '/' + display.idleTick
+        : frame && liveBadge ? frame + '/' + Math.floor(st.clock * 18) : frame;
       if (tick && this.idleFrame === tick && !this.table?.invalidated) return;
       this.idleFrame = tick;
       if (entering) hudKey = display!.layerKey;

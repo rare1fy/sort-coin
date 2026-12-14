@@ -103,7 +103,8 @@ function bootstrap(): void {
   let lastTick = -Infinity;
   if (view.showcase) view.showcase.sound = (kind, tone, force, pan) => {
     audio.playFidget(kind === 'coin' && !showTitle ? 'drop' : kind, tone, force, pan);
-    if (showTitle && kind !== 'felt' && force >= 0.8 && plat.now() - lastTick > 90) {
+    const notch = kind === 'tooth' || kind === 'groove';
+    if (showTitle && kind !== 'felt' && (notch || force >= 0.8) && plat.now() - lastTick > (notch ? 120 : 90)) {
       lastTick = plat.now();
       plat.vibrate('light');
     }
@@ -753,7 +754,7 @@ function bootstrap(): void {
       }
     }
     if (type === 'move' && pt.raw?.pointerType === 'mouse' && pt.raw.buttons === 0) type = 'cancel';
-    if (showTitle && !drawerOpen && !controls.busy && view.lobbyPointer(type, pt.id, pt.x, pt.y)) return;
+    if (showTitle && !drawerOpen && !controls.busy && view.lobbyPointer(type, pt.id, pt.x, pt.y, plat.now())) return;
     controls.pointer(type, pt);
   });
 

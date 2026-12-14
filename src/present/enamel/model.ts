@@ -161,9 +161,11 @@ export class Parts {
       }
       this.slab(sign * 2.31, -HEIGHT / 2 + 0.211, 0.44, 0.4, 0.198, -DEPTH + 0.007, 0.19, 0.059, Finish.Gold);
     }
-    // Front edge and button catch.
+    // Leave the backplate and dark socket fixed. Only the centre button
+    // carries a nonzero stroke (in board units) in its clasp vertices.
     this.slab(0, -HEIGHT / 2 - 0.026, 0.62, 0.08, 0.039, -0.126, 0.368, 0.031, Finish.Clasp);
-    this.slab(0, -HEIGHT / 2 - 0.09, 0.28, 0.095, 0.045, -0.202, 0.216, 0.03, Finish.Gold);
+    this.slab(0, -HEIGHT / 2 - 0.062, 0.337, 0.024, 0.011, -0.176, 0.268, 0.006, Finish.Ebony);
+    this.slab(0, -HEIGHT / 2 - 0.09, 0.28, 0.095, 0.045, -0.202, 0.216, 0.03, Finish.Clasp, 0.055);
   }
 
   // Combine all solid fittings carried by the same moving part.

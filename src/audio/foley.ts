@@ -1,10 +1,12 @@
-export type FoleyKind = 'tap' | 'edge' | 'riffle' | 'rub' | 'seat' | 'catch' | 'felt';
+export type FoleyKind = 'tap' | 'edge' | 'riffle' | 'rub' | 'seat' | 'catch' | 'felt'
+  | 'spin' | 'groove' | 'frame' | 'corner';
 
 // Length in milliseconds and dry peak. Keep the two friction sounds quieter
 // than the strikes even before the player's finger speed is applied.
 const clips: Record<FoleyKind, [number, number]> = {
   tap: [150, 0.78], edge: [40, 0.62], riffle: [124, 0.68], rub: [106, 0.43],
   seat: [112, 0.75], catch: [155, 0.79], felt: [153, 0.30],
+  spin: [32, 0.40], groove: [47, 0.55], frame: [91, 0.71], corner: [142, 0.72],
 };
 
 // Frequency (Hz), signed coupling and decay time (ms). Preserve the
@@ -87,6 +89,36 @@ export function makeFoley(ctx: AudioContext, kind: FoleyKind, variant: number): 
       knock(4 + 3 * random(), brass, 0.28, 1.02, 0.22);
       break;
     }
+    case 'spin':
+      // A short patch of milled edge. The disc angle controls when the
+      // next patch arrives, so braking the coin silences it immediately.
+      grain(0, 29, 0.41, 560, 3600);
+      for (let tooth = 0; tooth < 4; tooth++) {
+        const at = 0.6 + tooth * 5 + random();
+        const pressure = 1 - tooth * 0.16;
+        grain(at, 3.8, pressure, 1550, 8100);
+        knock(at, brass, 0.41 * pressure, 0.88, 0.12);
+      }
+      break;
+    case 'groove':
+      // Drag over one padded ridge. The lining gives first, followed by
+      // a small hard click as the edge drops into the next notch.
+      grain(0, 31, 1.05, 170, 1790);
+      knock(2, maple, 0.38, 1.42, 0.54);
+      knock(4, brass, 0.48, 0.90, 0.21);
+      grain(4, 6, 0.57, 1020, 5140);
+      break;
+    case 'frame':
+      knock(0, maple, 1, 0.91, 1.21);
+      grain(0, 8, 1.14, 380, 4100);
+      knock(3 + random() * 2, maple, 0.27, 1.3, 0.87);
+      break;
+    case 'corner':
+      // A fixed brass fitting rings longer and lower than a loose coin.
+      knock(0, maple, 0.36, 1.16, 0.83);
+      grain(0, 6, 1.07, 1900, 10300);
+      knock(0.18, brass, 0.94, 0.79, 1.51);
+      break;
     case 'riffle': {
       let t = 0;
       grain(0, 74, 0.18, 1600, 6500);

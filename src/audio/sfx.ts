@@ -15,17 +15,24 @@ function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
 }
 
 export type { Scene } from './scenes';
-export type TouchKind = 'drop' | 'coin' | 'rim' | 'rub' | 'settle' | 'lid' | 'wood' | 'felt';
-const contacts: Record<TouchKind, [FoleyKind, number, number, number, string]> = {
+// Dry clip, minimum separation in seconds, gain, pitch, recording fallback.
+const contacts = {
   drop: ['edge', 0.008, 0.68, 1.04, 'coin_land'],
   coin: ['tap', 0.05, 0.83, 1, 'coin_land'],
   rim: ['riffle', 0.011, 0.56, 1.04, 'wave_tick'],
   rub: ['edge', 0.018, 0.44, 1.06, 'coin_select'],
   settle: ['seat', 0.012, 0.73, 0.95, 'coin_land'],
-  wood: ['seat', 0.073, 0.69, 0.69, 'deal_press'],
+  tooth: ['edge', 0.009, 0.61, 1.03, 'wave_tick'],
+  whirr: ['spin', 0.024, 0.39, 1, 'coin_select'],
+  groove: ['groove', 0.015, 0.59, 1, 'coin_select'],
+  impact: ['tap', 0.064, 0.87, 1.02, 'coin_land'],
+  wood: ['frame', 0.073, 0.69, 0.92, 'deal_press'],
+  brass: ['corner', 0.067, 0.74, 1, 'coin_land'],
+  latch: ['catch', 0.106, 0.83, 1.12, 'slot_unlock'],
   lid: ['catch', 0.122, 0.73, 0.98, 'slot_unlock'],
   felt: ['felt', 0.068, 0.56, 0.96, 'wave_tick'],
-};
+} satisfies Record<string, [FoleyKind, number, number, number, string]>;
+export type TouchKind = keyof typeof contacts;
 export interface SoundPreferences {
   muted: boolean;
   effects?: boolean;
@@ -36,7 +43,8 @@ export interface SoundPreferences {
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 export const slotPan = (slot: number) => (slot % 5 - 2) * 0.4;
-const warmOrder: FoleyKind[] = ['edge', 'tap', 'seat', 'riffle', 'rub', 'catch', 'felt'];
+const warmOrder: FoleyKind[] = ['edge', 'tap', 'seat', 'riffle', 'rub', 'catch', 'felt',
+  'spin', 'groove', 'frame', 'corner'];
 type VoiceRoute = { volume: GainNode; side?: StereoPannerNode };
 
 // A first touch can precede both MP3 decode and the first idle callback.
@@ -70,8 +78,7 @@ export class MintAudio {
   private readonly voices = new Map<AudioScheduledSourceNode, VoiceRoute | undefined>();
   private readonly centered: VoiceRoute[] = [];
   private readonly spatial: VoiceRoute[] = [];
-  private readonly fidgetReady: Record<TouchKind, number> =
-    { drop: 0, coin: 0, rim: 0, rub: 0, settle: 0, wood: 0, lid: 0, felt: 0 };
+  private readonly fidgetReady: Partial<Record<TouchKind, number>> = {};
   private lastFidget = -1;
   private lastStroke = -1;
   private lastCatch = -1;
@@ -431,13 +438,13 @@ export class MintAudio {
     let key = kind + variant;
     if (!this.buffers.has(key)) key = kind + 0;
     if (!this.buffers.has(key)) {
-      const soft = kind === 'rub' || kind === 'felt';
+      const soft = kind === 'rub' || kind === 'felt' || kind === 'spin';
       key = soft ? 'brush' : 'tick';
       if (!this.buffers.has(key)) {
         try { this.buffers.set(key, attack(ctx, soft)); }
         catch { return false; }
       }
-      if (kind === 'seat' || kind === 'catch') rate *= 0.73;
+      if (kind === 'seat' || kind === 'catch' || kind === 'frame' || kind === 'groove') rate *= 0.73;
     }
     return this.playBufferKey(key, gain, rate, delay, 0.034, pan);
   }
@@ -657,18 +664,19 @@ export class MintAudio {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const primary = kind === 'coin' || kind === 'lid' || kind === 'wood' || kind === 'felt';
-    // A single coalesced swipe can visit all five grooves. Keep the order
-    // within that frame, bounding the entire sound queue to 48 ms.
-    const delay = Math.max(0, this.fidgetReady[kind] - now);
+    const primary = kind === 'coin' || kind === 'lid' || kind === 'wood' || kind === 'felt'
+      || kind === 'brass' || kind === 'latch';
+    // Spread coalesced edge crossings across at most 48 ms. Friction and
+    // impacts never queue, so a stopped disc can't start spinning audibly.
+    const delay = Math.max(0, (this.fidgetReady[kind] ?? 0) - now);
     if (primary && now - this.lastFidget < 0.034) return;
-    if (delay > (primary || kind === 'rub' ? 0 : 0.048)) return;
+    if (delay > (primary || kind === 'rub' || kind === 'whirr' || kind === 'impact' ? 0 : 0.048)) return;
     if (primary) this.lastFidget = now;
     const energy = Math.sqrt(Math.min(1, strength));
     const rate = 0.89 + 0.026 * (Math.abs(Math.trunc(tone)) % 7) + energy * 0.067;
     const [voice, interval, gain, pitch, sample] = contacts[kind];
     this.fidgetReady[kind] = now + delay + interval;
-    if (energy > 0.75) this.duckRoom();
+    if (energy > 0.75 && kind !== 'tooth' && kind !== 'groove') this.duckRoom();
     const g = gain * energy * (1 - 6 * delay);
     if (kind === 'rub' && now - this.lastStroke > 0.063) {
       this.lastStroke = now;
@@ -677,9 +685,19 @@ export class MintAudio {
     // When the next rim is already under the finger, use its short single
     // edge instead of stacking several full rolls of four impacts.
     const sound = kind === 'rim' && delay ? 'edge' : voice;
-    if (!this.grain(sound, g, rate * pitch, pan, delay) &&
-        !this.playSample(sample, g * 0.86, rate * pitch, delay, 0.026, pan))
-      this.fallbackTone((kind === 'coin' || kind === 'rim' ? 1040 : 295) * rate, g * 0.14, 0.046, delay, 'sine');
+    const speed = rate * pitch * (kind === 'whirr' ? 0.61 + 0.77 * energy : 1);
+    if (!this.grain(sound, g, speed, pan, delay) &&
+        !this.playSample(sample, g * 0.86, speed, delay, 0.026, pan)) {
+      const metal = kind === 'coin' || kind === 'rim' || kind === 'tooth' || kind === 'brass' || kind === 'impact';
+      this.fallbackTone((metal ? 1040 : 295) * speed, g * 0.14, 0.046, delay, 'sine');
+    }
+    if (kind === 'impact') {
+      // The neighbour seats against the case, then energy travels up the
+      // stack. The softest returns run out before reaching the third rim.
+      this.grain('seat', g * 0.53, rate * 0.91, pan, 0.010);
+      this.grain('edge', g * 0.36, rate * 1.06, pan, 0.026);
+      if (strength >= 0.68) this.grain('edge', g * 0.21, rate * 0.96, pan, 0.046);
+    }
   }
 
   /** Cork pop and coin cascade, then a light chip landing as the medal settles. */

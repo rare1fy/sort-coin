@@ -7,6 +7,64 @@ afterEach(() => {
 });
 
 describe('Lobby sounds', () => {
+  it('meters a fast stack stroke, follows spin speed and lets a single impact ring down', () => {
+    vi.useFakeTimers();
+    const hits: { time: number; rate: number; gain: number; length: number }[] = [];
+    const ctx = {
+      currentTime: 0, sampleRate: 48000, destination: {},
+      createBuffer: vi.fn((_channels: number, length: number) => {
+        const pcm = new Float32Array(length);
+        return { length, getChannelData: () => pcm };
+      }),
+      createGain: () => ({ connect() {}, gain: { value: 1 } }),
+      createBufferSource: () => ({
+        buffer: { length: 0 }, playbackRate: { value: 1 }, gain: 0,
+        connect(node: GainNode) { this.gain = node.gain.value; },
+        start(at: number) {
+          hits.push({ time: Math.round((at - ctx.currentTime) * 1000), rate: this.playbackRate.value,
+            gain: this.gain, length: this.buffer.length });
+        },
+        stop() {},
+      }),
+    };
+    vi.stubGlobal('wx', { createWebAudioContext: () => ctx });
+    const audio = new MintAudio();
+    audio.chooseScene('off');
+    audio.unlock();
+    vi.runAllTimers();
+    ctx.createBuffer.mockClear();
+
+    for (let i = 0; i < 10; i++) audio.playFidget('tooth', 2, 0.8);
+    expect(hits.map(h => h.time)).toEqual([0, 9, 18, 27, 36, 45]);
+    expect(hits[5].gain).toBeLessThan(hits[0].gain);
+    hits.length = 0;
+    for (let i = 0; i < 4; i++) audio.playFidget('whirr', 4, 0.55);
+    ctx.currentTime += 0.03;
+    audio.playFidget('whirr', 4, 0.1);
+    expect(hits).toHaveLength(2);
+    expect(hits[0].rate).toBeGreaterThan(hits[1].rate * 1.2);
+    expect(hits[0].gain).toBeGreaterThan(hits[1].gain * 2);
+
+    for (const strength of [0.4, 1]) {
+      hits.length = 0;
+      ctx.currentTime += 0.3;
+      audio.playFidget('impact', 2, strength);
+      audio.playFidget('impact', 2, strength);
+      expect(hits.map(h => h.time)).toEqual(strength === 1 ? [0, 10, 26, 46] : [0, 10, 26]);
+      for (let i = 1; i < hits.length; i++) expect(hits[i].gain).toBeLessThan(hits[i - 1].gain);
+    }
+    hits.length = 0;
+    for (const material of ['wood', 'groove', 'brass', 'latch'] as const) {
+      ctx.currentTime += 0.2;
+      audio.playFidget(material, 2, 1);
+    }
+    expect(new Set(hits.map(h => h.length)).size).toBe(4);
+    expect(ctx.createBuffer).not.toHaveBeenCalled();
+    audio.toggleEffects();
+    audio.playFidget('impact', 2, 1);
+    expect(hits).toHaveLength(4);
+  });
+
   it('keeps five coalesced rims audible in order and plays a separate hit per landing', () => {
     vi.useFakeTimers();
     const times: number[] = [], pans: { value: number }[] = [];

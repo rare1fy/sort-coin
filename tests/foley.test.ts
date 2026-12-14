@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { makeFoley, type FoleyKind } from '../src/audio/foley';
 
-const kinds: FoleyKind[] = ['tap', 'edge', 'riffle', 'rub', 'seat', 'catch', 'felt'];
+const kinds: FoleyKind[] = ['tap', 'edge', 'riffle', 'rub', 'seat', 'catch', 'felt',
+  'spin', 'groove', 'frame', 'corner'];
 
 function render(kind: FoleyKind, take: number, sampleRate = 48000) {
   const ctx = {
@@ -60,6 +61,19 @@ describe('Close-miked case and coin sounds', () => {
         const b = render(kind, take);
         expect(rms(b.map((x, i) => x - a[i]))).toBeGreaterThan(0.03);
       }
+    }
+  });
+
+  it('distinguishes the four contact surfaces and leaves no long tail when the player brakes', () => {
+    for (const rate of [44100, 48000]) for (let take = 0; take < 3; take++) {
+      const frame = render('frame', take, rate), groove = render('groove', take, rate);
+      const corner = render('corner', take, rate), spin = render('spin', take, rate);
+      expect(brightness(groove)).toBeGreaterThan(1.3 * brightness(frame));
+      expect(brightness(corner)).toBeGreaterThan(1.6 * brightness(groove));
+      expect(brightness(spin)).toBeGreaterThan(0.79);
+      const tail = (d: Float32Array) => rms(d.subarray(Math.floor(rate * 0.025)));
+      expect(tail(spin)).toBeLessThan(0.008);
+      expect(tail(corner)).toBeGreaterThan(tail(spin) * 1.8);
     }
   });
 

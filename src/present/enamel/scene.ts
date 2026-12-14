@@ -256,6 +256,7 @@ export class EnamelTable {
     if (this.uploadShade) this.shade.clearRect(0, 0, L.W, L.H);
     this.hardware.begin(L, this.uploadHud);
     const display = this.showcase;
+    this.finish.uniforms.latchPress.value = display.shown ? display.latchPress : 0;
     if (display.shown) {
       display.frame(L);
       this.contacts.begin(L.W, L.H);
