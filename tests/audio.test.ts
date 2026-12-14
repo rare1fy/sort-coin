@@ -56,6 +56,81 @@ describe('Ambience on launch', () => {
 });
 
 describe('Sound feedback on mini-game hosts', () => {
+  it.each([true, false])('reserves headroom and softens only overlapping attacks (compressor: %s)', compressed => {
+    vi.useFakeTimers();
+    const hits: { time: number; level: number }[] = [];
+    const destination = {};
+    const direct: { value: number }[] = [];
+    const compressor = {
+      threshold: { value: 0 }, knee: { value: 0 }, ratio: { value: 0 },
+      attack: { value: 0 }, release: { value: 0 }, connect: vi.fn(),
+    };
+    const ctx = {
+      currentTime: 1, destination,
+      createDynamicsCompressor: compressed ? () => compressor : undefined,
+      createGain: () => ({
+        gain: { value: 1 },
+        connect(target: object) { if (target === destination) direct.push(this.gain); },
+      }),
+      createBuffer: (_n: number, size: number) => ({ getChannelData: () => new Float32Array(size) }),
+      createBufferSource: () => ({
+        level: 0,
+        connect(node: GainNode) { this.level = node.gain.value; },
+        start(time: number) { hits.push({ time, level: this.level }); },
+        stop() {},
+      }),
+    };
+    vi.stubGlobal('wx', { createWebAudioContext: () => ctx });
+    const audio = new MintAudio();
+    audio.chooseScene('off');
+    audio.unlock();
+    expect(direct).toHaveLength(1);
+    expect(direct[0].value).toBeGreaterThan(0.4);
+    expect(direct[0].value).toBeLessThanOrEqual(compressed ? 0.64 : 0.5);
+    if (compressed) expect(compressor.connect).toHaveBeenCalledWith(expect.objectContaining({ gain: direct[0] }));
+
+    // Three identical landings queued in one frame, out of time order.
+    for (const delay of [0, 0.08, 0.004]) audio.playMove(1, 2, 0, 'move', delay);
+    expect(hits.map(h => h.time)).toEqual([1, 1.08, 1.004]);
+    expect(hits[1].level).toBeGreaterThan(hits[0].level * 0.95);
+    expect(hits[2].level).toBeLessThan(hits[0].level * 0.8);
+    expect(hits[2].level).toBeGreaterThan(hits[0].level * 0.5);
+    audio.muted = true;
+    audio.muted = false;
+    audio.playMove(1);
+    expect(hits[3].level).toBeGreaterThan(hits[0].level * 0.95);
+  });
+
+  it('saves the smash for a broken box and plays one unlock for simultaneous rewards', () => {
+    vi.useFakeTimers();
+    const levels: number[] = [];
+    const ctx = {
+      currentTime: 1, destination: {},
+      createGain: () => ({ gain: { value: 1 }, connect() {} }),
+      createBuffer: (_n: number, size: number) => ({ getChannelData: () => new Float32Array(size) }),
+      decodeAudioData: (_data: ArrayBuffer, done: (buf: object) => void) => done({}),
+      createBufferSource: () => ({
+        connect(node: GainNode) { levels.push(node.gain.value); }, start() {}, stop() {},
+      }),
+    };
+    vi.stubGlobal('wx', { createWebAudioContext: () => ctx, base64ToArrayBuffer: () => new ArrayBuffer(1) });
+    const audio = new MintAudio();
+    audio.chooseScene('off');
+    audio.unlock();
+    vi.runAllTimers();
+    audio.playMechanicHit('box', false);
+    ctx.currentTime += 0.2;
+    audio.playMechanicHit('box', true);
+    expect(levels[0]).toBeLessThan(levels[1] * 0.6);
+    ctx.currentTime += 0.2;
+    audio.playSlotUnlock(1);
+    audio.playSlotUnlock();
+    expect(levels).toHaveLength(3);
+    ctx.currentTime += 0.2;
+    audio.playSlotUnlock();
+    expect(levels).toHaveLength(4);
+  });
+
   it('keeps cold sounds audible without synthesizing complete takes on a touch or during the camera move', () => {
     vi.useFakeTimers();
     const takes: number[] = [];

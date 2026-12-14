@@ -176,6 +176,7 @@ function bootstrap(): void {
   };
 
   const handleEngineEvents = (events: GameEvent[]) => {
+    let impact: Extract<GameEvent, { type: 'mechanic_hit' }> | undefined;
     for (const ev of events) {
       if (ev.type === 'select') {
         audio.playSelect(ev.range.end - ev.range.start + 1, ev.slotIndex,
@@ -198,8 +199,8 @@ function bootstrap(): void {
           showToast('这次多发了几枚，先凑齐同色币', undefined, '#ffcd8e', 1.65);
         }
       } else if (ev.type === 'mechanic_hit') {
-        audio.playMechanicBreak(ev.kind);
-        if (ev.broken) plat.vibrate('medium');
+        // One merge can hit several obstacles at once. Prioritise a real break.
+        if (!impact || (ev.broken && !impact.broken)) impact = ev;
       } else if (ev.type === 'slot_unlocked') {
         audio.playSlotUnlock(ev.slotIndex);
         plat.vibrate('medium');
@@ -265,6 +266,10 @@ function bootstrap(): void {
       } else if (ev.type === 'checkpoint_simplified') {
         showToast('已帮你腾出一些空间', '这次从更轻松的盘面开始', '#a2ffc9', 1.75);
       }
+    }
+    if (impact) {
+      audio.playMechanicHit(impact.kind, impact.broken);
+      if (impact.broken) plat.vibrate('medium');
     }
   };
 

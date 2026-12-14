@@ -45,7 +45,7 @@ const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 export const slotPan = (slot: number) => (slot % 5 - 2) * 0.4;
 const warmOrder: FoleyKind[] = ['edge', 'tap', 'seat', 'riffle', 'rub', 'catch', 'felt',
   'spin', 'groove', 'frame', 'corner'];
-type VoiceRoute = { volume: GainNode; side?: StereoPannerNode };
+type VoiceRoute = { volume: GainNode; side?: StereoPannerNode; onset: number; level: number };
 
 // A first touch can precede both MP3 decode and the first idle callback.
 // A tiny broadband tick or brush keeps that touch audible without running
@@ -82,6 +82,7 @@ export class MintAudio {
   private lastFidget = -1;
   private lastStroke = -1;
   private lastCatch = -1;
+  private lastUnlock = -1;
   private lastDuck = -1;
   private readonly rooms = new Map<AmbienceScene, Ambience>();
   private roomBus: GainNode | null = null;
@@ -284,7 +285,7 @@ export class MintAudio {
 
   private stopVoices(): void {
     for (const source of this.voices.keys()) this.release(source, true);
-    this.lastCatch = this.lastFidget = this.lastStroke = this.lastDuck = -1;
+    this.lastCatch = this.lastFidget = this.lastStroke = this.lastDuck = this.lastUnlock = -1;
     for (const key of Object.keys(this.fidgetReady) as TouchKind[]) this.fidgetReady[key] = 0;
   }
 
@@ -338,10 +339,15 @@ export class MintAudio {
           comp.ratio.value = 4;
           comp.attack.value = 0.004;
           comp.release.value = 0.16;
-          comp.connect(output);
+          // Browser compressors add make-up gain. Leave 4 dB after that
+          // stage for short impacts and the independently mixed room.
+          const trim = ctx.createGain();
+          trim.gain.value = 0.63;
+          comp.connect(trim);
+          trim.connect(output);
           output = comp;
         } catch { /* A compressor is optional on mobile hosts. */ }
-        bus.gain.value = output === ctx.destination ? 0.52 : 0.77;
+        bus.gain.value = output === ctx.destination ? 0.46 : 0.77;
         bus.connect(output);
         this.sfxBus = bus;
         this.ctx = ctx;
@@ -401,6 +407,19 @@ export class MintAudio {
   }
 
   private readonly offsets = new Map<string, number>();
+
+  // Measure neighbouring attacks by their playback time. A whole roll may
+  // be scheduled in one frame, while its individual hits are well apart.
+  private attackGain(when: number, gain: number): number {
+    let overlap = 0;
+    for (const voice of this.voices.values()) {
+      if (!voice) continue;
+      const dt = Math.abs(when - voice.onset);
+      if (dt < 0.03) overlap += (1 - dt / 0.03) * voice.level * voice.level;
+    }
+    return gain / Math.sqrt(1 + 2 * overlap);
+  }
+
   private playBufferKey(key: string, gain = 0.85, rate = 1, delay = 0, jitter = 0.015, pan = 0): boolean {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxBus) return false;
@@ -417,12 +436,14 @@ export class MintAudio {
         const side = stereo ? ctx.createStereoPanner() : undefined;
         volume.connect(side ?? this.sfxBus);
         side?.connect(this.sfxBus);
-        route = { volume, side };
+        route = { volume, side, onset: 0, level: 0 };
       }
       if (route.side) route.side.pan.value = clamp(pan, -1, 1) * 0.58;
-      route.volume.gain.value = gain * (1 + (Math.random() * 2 - 1) * jitter * 0.45);
+      route.onset = ctx.currentTime + delay;
+      route.level = gain;
+      route.volume.gain.value = this.attackGain(route.onset, gain) * (1 + (Math.random() * 2 - 1) * jitter * 0.45);
       src.connect(route.volume);
-      this.startVoice(src, ctx.currentTime + delay, this.offsets.get(key), route);
+      this.startVoice(src, route.onset, this.offsets.get(key), route);
       return true;
     } catch {
       return false;
@@ -602,8 +623,13 @@ export class MintAudio {
     }
   }
 
-  /** Special mechanic break sounds (SA3 ice shatter, gavel/wood crack, padlock/cage) */
-  playMechanicBreak(kind: 'ice' | 'box' | 'rope' | 'cage' | 'curtain' | 'trunk' | 'puzzle' | 'tag'): void {
+  /** A hit that leaves the obstacle intact only makes a small material contact. */
+  playMechanicHit(kind: 'ice' | 'box' | 'rope' | 'cage' | 'curtain' | 'trunk' | 'puzzle' | 'tag', broken: boolean): void {
+    if (!broken) {
+      const material = kind === 'ice' ? 'edge' : kind === 'curtain' ? 'felt' : 'frame';
+      if (!this.grain(material, 0.42, 0.97, 0)) this.fallbackTone(440, 0.05, 0.045);
+      return;
+    }
     if (kind === 'ice') {
       if (!this.playSample('ice_break', 0.95, 1.0, 0, 0.05)) {
         this.fallbackTone(2400, 0.12, 0.12, 0, 'sine');
@@ -651,6 +677,10 @@ export class MintAudio {
   }
 
   playSlotUnlock(slot = 2): void {
+    // A streak reward and unlocking a slot can arrive on the same frame.
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.currentTime - this.lastUnlock < 0.045) return;
+    this.lastUnlock = ctx.currentTime;
     const pan = slotPan(slot);
     if (!this.playSample('slot_unlock', 0.77, 1, 0, 0.03, pan) &&
         !this.grain('catch', 0.78, 1.06, pan))
