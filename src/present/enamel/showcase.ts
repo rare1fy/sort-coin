@@ -68,7 +68,7 @@ export class Showcase {
   private contacts = Array.from({ length: 15 }, contact);
   private sizes = new Uint8Array(15);
   private marks: Mark[] = [];
-  private reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  readonly reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   sound?: TouchSound;
 
   get moving() { return this.phase === 'turn'; }

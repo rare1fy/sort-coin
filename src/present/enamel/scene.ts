@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { HAS_DOM, TOUCH_WEB, makeCanvas } from '../../platform';
+import { DealEmblem } from './dealEmblem';
 import { ShowcaseShadows } from './contacts';
 import { Showcase } from './showcase';
 import { DISTANCE, FOOT, PITCH, slotX, slotY, cos, sin, perspective, unproject, type EnamelLayout } from './layout';
@@ -78,6 +79,7 @@ export class EnamelTable {
   });
   private base = new T.Mesh(plunger(false), this.finish);
   private cap = new T.Mesh(plunger(true), this.finish);
+  private emblem = new DealEmblem();
   private hud = new T.CanvasTexture(makeCanvas(2, 2));
   private overlay = new T.Scene();
   private ink = flatLayer(this.hud);
@@ -141,6 +143,8 @@ export class EnamelTable {
     cloth.renderOrder = 5;
     this.scene.add(cloth, this.board);
     // Keep the physical plunger at thumb height while the camera orbits the case.
+    this.cap.add(this.emblem.mesh);
+    this.finish.uniforms.coinShadows.value = this.emblem.shadows;
     this.controls.add(this.cap, this.base);
     // Closed locks are the most common cover. Share their draw call while
     // keeping the individual hinge matrices and hit-state for every well.
@@ -165,6 +169,7 @@ export class EnamelTable {
     this.overlay.add(this.ink, this.sparks.mesh);
     // Even a quiet lobby needs the first plunger glint ready on touch.
     this.renderer.compile(this.overlay, this.camera);
+    this.renderer.compile(this.controls, this.camera);
     if (HAS_DOM) void this.loadFont();
     const wake = () => {
       this.invalidated = true;
@@ -234,44 +239,13 @@ export class EnamelTable {
     const scale = this.decal.image.width / 768;
     c.setTransform(scale, 0, 0, scale, 0, 0);
     c.clearRect(0, 0, 768, 256);
-    if (text === '发币') {
-      for (const [x, y, angle] of [
-        [223, 143, 0.22],
-        [176, 102, -0.48],
-      ]) {
-        c.save();
-        c.translate(x, y);
-        c.rotate(angle);
-        c.scale(1, 0.76);
-        for (let k = 13; k >= 0; k -= 13) {
-          const g = c.createLinearGradient(0, -54, 0, 54);
-          g.addColorStop(0, '#fff8a0');
-          g.addColorStop(0.4, '#ffd934');
-          g.addColorStop(1, '#ed8900');
-          c.fillStyle = k ? '#ad4d02' : g;
-          c.strokeStyle = k ? '#812a05' : '#ffef8a';
-          c.lineWidth = 6;
-          c.beginPath();
-          c.arc(0, k, 53, 0, Math.PI * 2);
-          c.fill();
-          c.stroke();
-        }
-        c.fillStyle = '#fff2a0';
-        c.beginPath();
-        for (let i = 0; i < 10; i++) {
-          const a = i * Math.PI * 0.2 - 1.57,
-            r = i % 2 ? 16 : 33;
-          c.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-        }
-        c.fill();
-        c.restore();
-      }
-      giltText(c, text, 465, 131, 158, this.font, 346);
-    } else giltText(c, text, 384, 131, 133, this.font, 548);
+    if (text === '发币') giltText(c, text, 479, 131, 158, this.font, 346);
+    else giltText(c, text, 384, 131, 133, this.font, 548);
     this.decal.needsUpdate = true;
   }
 
-  begin(button: string, press: number, shakeX: number, shakeY: number, hudKey: string, shadeKey: string) {
+  begin(button: string, press: number, shakeX: number, shakeY: number, hudKey: string, shadeKey: string,
+    mixed: boolean, recoil: number) {
     this.uploadHud = this.invalidated || !hudKey || this.hudKey !== hudKey;
     this.uploadShade = !this.showcase.shown && (this.invalidated || !shadeKey || this.shadeKey !== shadeKey);
     this.hudKey = hudKey;
@@ -306,6 +280,7 @@ export class EnamelTable {
     this.cap.position.copy(this.base.position);
     this.cap.position.z -= press * 0.188 * this.scale;
     this.finish.uniforms.press.value = press;
+    this.emblem.update(button === '发币', mixed, this.finish.uniforms.lidClock.value, press, recoil, display.reduced);
     if (this.label !== button && button) this.drawLabel(button);
   }
 

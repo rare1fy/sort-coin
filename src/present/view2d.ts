@@ -5,6 +5,7 @@ import { Feedback, type FeedbackKind } from './feedback';
 import { boosterBlock, boosterPrice } from '../core/boosters';
 import { calendarSets, quickRentIndex, rentLidIndex, toolSeat, toolsFor, type GoalSeat } from './enamel/rack';
 import { Lid } from './enamel/ornaments';
+import { emblemAwake } from './enamel/dealEmblem';
 import { EnamelTable } from './enamel/scene';
 import {
   COIN_TILT,
@@ -2118,6 +2119,7 @@ export class TableView {
         st.videoStatus,
         Math.ceil(s.timeLeft),
         s.movesLeft,
+        s.mixedDeals,
         rentSec,
         st.purchase,
         st.toast?.text,
@@ -2131,7 +2133,8 @@ export class TableView {
         : key + '/' + this.dealPressPos + '/' + Math.ceil(this.firstMoveGuide * (HAS_DOM ? 60 : 24));
       // The small enamel crests breathe independently of the 2D upload budget.
       const liveBadge = !st.showTitle && !st.drawerOpen && !st.purchase && !this.modalBlend &&
-        (rentLidIndex(s) >= 0 || s.slots.some(slot =>
+        ((s.mode === GameMode.MainCampaign && !display?.reduced && !this.prompt(s) && emblemAwake(st.clock)) ||
+          rentLidIndex(s) >= 0 || s.slots.some(slot =>
           slot.state === SlotState.Free || slot.state === SlotState.Purchaseable || slot.state === SlotState.Completed));
       const tick = frame && liveBadge ? frame + '/' + Math.floor(st.clock * 18) : frame;
       if (tick && this.idleFrame === tick && !this.table?.invalidated) return;
@@ -2161,13 +2164,15 @@ export class TableView {
             ? '继续游戏'
             : '开始游戏'
           : st.snap.mode === GameMode.MainCampaign
-            ? this.prompt(st.snap) || (st.snap.mixedDeals ? '混色发币' : '发币')
+            ? this.prompt(st.snap) || '发币'
             : '',
         Math.max(this.dealPressPos, display?.plunger ?? 0),
         shakeX,
         shakeY,
         hudKey,
         shadeKey,
+        st.snap.mixedDeals,
+        this.dealBurstFlash,
       );
       const won =
         !st.showTitle &&

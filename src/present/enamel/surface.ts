@@ -162,6 +162,7 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
     side: T.DoubleSide,
     uniforms: {
       shade: { value: shade }, grain: { value: grain }, label: { value: label }, press: { value: 0 },
+      coinShadows: { value: new T.Vector4() },
       lidClock: { value: 0 }, lidShadows: { value: new Float32Array(15 * 4) },
     },
     vertexShader: `
@@ -198,6 +199,7 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
     ${windowLight}
     varying vec4 data;
     uniform float press;
+    uniform vec4 coinShadows;
     uniform float lidClock;
     varying vec4 shutter;
     uniform sampler2D label,shade;
@@ -325,6 +327,8 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
         col+=vec3(.54,.53,.45)* (1.-smoothstep(-.02,.016,box(win,vec2(.131,.119),.023)))*
           smoothstep(.003,.014,abs(win.x))*smoothstep(.002,.012,abs(win.y-.032));
         col+=.18*band(sd-.20,.13)*max(0.,p.y-.03);
+        float contact=min(length(p.xy-coinShadows.xy)-.184,length(p.xy-coinShadows.zw)-.195);
+        col*=.52+.48*smoothstep(-.052,.048,contact);
         col*=1.-.17*press;
         vec4 art=texture2D(label,p.xy/vec2(2.4,.80)+.5);
         col=mix(col,art.rgb,art.a);

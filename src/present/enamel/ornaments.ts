@@ -209,37 +209,45 @@ export function ornament(kind: Lid, mount: Mount) {
     );
     part(new T.CylinderGeometry(0.01, 0.008, 0.121, 10).translate(0, -0.041, 0), Sand);
   } else if (kind === Lid.Star) {
-    const coin = (g: T.BufferGeometry, paint = Gold) => mount(g.rotateX(0.23).translate(0, 0.314, 0.084), paint);
-    const lathe = (profile: Profile) => turned(profile, 48).rotateX(Math.PI / 2);
-    coin(
-      lathe([
-        [0, 0],
-        [0.252, 0],
-        [0.275, 0.016],
-        [0.283, 0.035],
-        [0.283, 0.094],
-        [0.27, 0.12],
-        [0.251, 0.128],
-        [0.225, 0.125],
-        [0.211, 0.106],
-        [0, 0.106],
-      ]),
-    );
-    coin(
-      lathe([
-        [0.218, 0.104],
-        [0.204, 0.114],
-        [0, 0.114],
-      ]),
-      Amber,
-    );
-    const star = Array.from({ length: 10 }, (_, k) => {
-      const a = (k * Math.PI) / 5,
-        r = k % 2 ? 0.097 : 0.171;
-      return [Math.sin(a) * r, Math.cos(a) * r];
+    starCoin((g, part) => {
+      mount(g.rotateX(0.23).translate(0, 0.314, 0.084), part === Face.Field ? Amber : Gold);
     });
-    coin(relief(star, 0.024, 0.012).translate(0, 0, 0.12));
   }
+}
+
+// Cast the same beveled rim and raised star for a lid and the deal key.
+export const enum Face { Rim, Field, Star }
+export function starCoin(coin: (geometry: T.BufferGeometry, part: Face) => void, segments = 48) {
+  const lathe = (profile: Profile) => turned(profile, segments).rotateX(Math.PI / 2);
+  coin(
+    lathe([
+      [0, 0],
+      [0.252, 0],
+      [0.275, 0.016],
+      [0.283, 0.035],
+      [0.283, 0.094],
+      [0.27, 0.12],
+      [0.251, 0.128],
+      [0.225, 0.125],
+      [0.211, 0.106],
+      [0, 0.106],
+    ]),
+    Face.Rim,
+  );
+  coin(
+    lathe([
+      [0.218, 0.104],
+      [0.204, 0.114],
+      [0, 0.114],
+    ]),
+    Face.Field,
+  );
+  const star = Array.from({ length: 10 }, (_, k) => {
+    const a = (k * Math.PI) / 5,
+      r = k % 2 ? 0.097 : 0.171;
+    return [Math.sin(a) * r, Math.cos(a) * r];
+  });
+  coin(relief(star, 0.024, 0.012).translate(0, 0, 0.12), Face.Star);
 }
 
 function placeTimer(g: T.BufferGeometry) {
