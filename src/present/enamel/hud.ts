@@ -286,7 +286,7 @@ export class EnamelHud {
     const s = st.snap,
       g = goalSeat(L, s, override);
     const zoom = 1 + Math.sin(resonance * Math.PI) * 0.048;
-    table.goals(g, zoom, L.dockY);
+    table.goals(g, zoom);
     const h = g.size * zoom,
       x = L.W / 2;
     if (g.dial === 'time' || g.dial === 'moves') {

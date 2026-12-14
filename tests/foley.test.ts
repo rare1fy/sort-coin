@@ -21,6 +21,22 @@ const rms = (d: Float32Array) => Math.sqrt(d.reduce((s, x) => s + x * x, 0) / d.
 const brightness = (d: Float32Array) => rms(d.map((x, i) => x - (d[i - 1] ?? 0))) / rms(d);
 
 describe('Close-miked case and coin sounds', () => {
+  it('keeps the rim crisp at phone rates without replacing the coin body with hiss', () => {
+    // First-difference RMS / signal RMS for the original 48 kHz pickup,
+    // landing and wave recordings averaged 0.71, 0.99 and 1.14 respectively.
+    // A relative check against the wood alone allowed every sound to go dull.
+    for (const rate of [44100, 48000]) for (let take = 0; take < 3; take++) {
+      for (const kind of ['tap', 'edge', 'riffle'] as const) {
+        const b = brightness(render(kind, take, rate));
+        expect(b).toBeGreaterThan(0.67);
+        expect(b).toBeLessThan(1.14);
+      }
+      const seat = brightness(render('seat', take, rate));
+      expect(seat).toBeGreaterThan(0.38);
+      expect(seat).toBeLessThan(0.66);
+    }
+  });
+
   it('renders short, clean takes with headroom and no DC offset on mobile or desktop', () => {
     for (const rate of [22050, 44100, 48000, 96000]) {
       for (const kind of kinds) for (let take = 0; take < 3; take++) {

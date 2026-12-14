@@ -1,5 +1,5 @@
 // Dry close-mic transients, recorded tails and an independently controllable room.
-import { Ambience, type AmbienceScene } from './ambience';
+import { Ambience, type AmbienceScene, whenAudioIdle } from './ambience';
 import { makeFoley, type FoleyKind } from './foley';
 import { SFX_BASE64 } from '../assets/sfxData';
 import { G } from '../platform/index';
@@ -33,6 +33,30 @@ export interface SoundPreferences {
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 export const slotPan = (slot: number) => (slot % 5 - 2) * 0.4;
+const warmOrder: FoleyKind[] = ['edge', 'tap', 'seat', 'riffle', 'rub', 'catch', 'felt'];
+type VoiceRoute = { volume: GainNode; side?: StereoPannerNode };
+
+// A first touch can precede both MP3 decode and the first idle callback.
+// A tiny broadband tick or brush keeps that touch audible without running
+// the full resonator bank on the pointer or camera callback.
+function attack(ctx: AudioContext, soft: boolean) {
+  const b = ctx.createBuffer(1, 1080, 24000);
+  const pcm = b.getChannelData(0);
+  let seed = 17, noise = 0, env = 1, upper = 0.29, lower = 0.26;
+  for (let i = 0; i < pcm.length; i++) {
+    seed = Math.imul(1664525, seed) + 1013904223 | 0;
+    noise += ((seed / 2147483648) - noise) * (soft ? 0.28 : 0.79);
+    const t = i / pcm.length;
+    if (soft) pcm[i] = noise * t * (1 - t) * 1.6;
+    else {
+      pcm[i] = (upper * Math.sin(1.46 * i) + lower * Math.sin(0.92 * i) + noise * env * 0.46) * (1 - t);
+      upper *= 0.995;
+      lower *= 0.988;
+      env *= 0.965;
+    }
+  }
+  return b;
+}
 
 export class MintAudio {
   private ctx: AudioContext | null = null;
@@ -40,7 +64,9 @@ export class MintAudio {
   private readonly buffers = new Map<string, AudioBuffer>();
   private readonly variantsByPrefix = new Map<string, string[]>();
   private readonly lastPicked = new Map<string, number>();
-  private readonly voices = new Set<AudioScheduledSourceNode>();
+  private readonly voices = new Map<AudioScheduledSourceNode, VoiceRoute | undefined>();
+  private readonly centered: VoiceRoute[] = [];
+  private readonly spatial: VoiceRoute[] = [];
   private readonly fidgetReady: Record<TouchKind, number> =
     { drop: 0, coin: 0, rim: 0, rub: 0, settle: 0, wood: 0, lid: 0, felt: 0 };
   private lastFidget = -1;
@@ -54,6 +80,9 @@ export class MintAudio {
   private selectedRoom: Scene = 'rain';
   private unlocked = false;
   private decodingStarted = false;
+  private transitioning = false;
+  private cancelWarm?: () => void;
+  private warmIndex = 0;
   private visible = true;
   private interrupted = false;
   private _muted = false;
@@ -112,11 +141,28 @@ export class MintAudio {
     this.syncMix();
   }
 
+  // Keep hot buffers playing during the transition, but leave construction
+  // of any missing samples for a later frame.
+  setTransitioning(on: boolean) {
+    if (on === this.transitioning) return;
+    this.transitioning = on;
+    this.syncMix();
+  }
+
   private syncMix() {
     const audible = this.visible && !this.interrupted && !this._muted;
     if (!audible || !this.effectsOn) this.stopVoices();
+    if (!audible || !this.effectsOn || this.transitioning) {
+      this.cancelWarm?.();
+      this.cancelWarm = undefined;
+    }
     const ctx = audible && this.unlocked ? this.context() : null;
+    if (ctx && this.effectsOn && !this.transitioning) this.warmNext();
     const next = ctx ? this.scene : 'off';
+    // Avoid making the first three metallic attacks and the room on the
+    // same frame. Loops already playing never pause during a camera move.
+    const deferRoom = this.transitioning || (!!this.cancelWarm && this.warmIndex < 3);
+    if (next !== 'off') this.rooms.get(next)?.setPreparingPaused(deferRoom);
     if (next === this.activeRoom) return;
     try {
       if (this.activeRoom !== 'off') this.rooms.get(this.activeRoom)?.setActive(false);
@@ -131,11 +177,26 @@ export class MintAudio {
       let room = this.rooms.get(next);
       if (!room) {
         room = new Ambience(ctx, this.roomBus, next);
+        room.setPreparingPaused(deferRoom);
         this.rooms.set(next, room);
       }
       room.setActive(true);
       this.activeRoom = next;
     } catch { /* Some mini-game hosts can decode MP3s but lack procedural audio. */ }
+  }
+
+  private warmNext() {
+    const ctx = this.ctx;
+    if (!ctx?.createBuffer || this.cancelWarm || this.warmIndex >= warmOrder.length * 3) return;
+    this.cancelWarm = whenAudioIdle(() => {
+      this.cancelWarm = undefined;
+      const kind = warmOrder[this.warmIndex % warmOrder.length];
+      const variant = Math.floor(this.warmIndex++ / warmOrder.length);
+      try { this.buffers.set(kind + variant, makeFoley(ctx, kind, variant)); }
+      catch { this.warmIndex = warmOrder.length * 3; }
+      if (this.warmIndex >= 3 && this.activeRoom !== 'off') this.rooms.get(this.activeRoom)?.setPreparingPaused(false);
+      this.warmNext();
+    }, 16);
   }
 
   private duckRoom() {
@@ -152,27 +213,39 @@ export class MintAudio {
   }
 
   private stopVoices(): void {
-    for (const source of this.voices) {
-      try { source.stop(); } catch { /* already ended */ }
-    }
-    this.voices.clear();
+    for (const source of this.voices.keys()) this.release(source, true);
     this.lastCatch = this.lastFidget = this.lastStroke = this.lastDuck = -1;
     for (const key of Object.keys(this.fidgetReady) as TouchKind[]) this.fidgetReady[key] = 0;
   }
 
-  // Count scheduled sounds as well. Some mini-game hosts omit onended.
-  private startVoice(source: AudioScheduledSourceNode, when: number, offset?: number): void {
-    if (this.voices.size >= 24) {
-      const oldest = this.voices.values().next().value;
-      if (oldest) {
-        this.voices.delete(oldest);
-        try { oldest.stop(); } catch { /* already ended */ }
-      }
+  private release(source: AudioScheduledSourceNode, stop = false) {
+    const route = this.voices.get(source);
+    this.voices.delete(source);
+    source.onended = null;
+    if (stop) {
+      try { source.stop(); } catch { /* already ended */ }
     }
-    source.onended = () => this.voices.delete(source);
-    if (offset) (source as AudioBufferSourceNode).start(when, offset);
-    else source.start(when);
-    this.voices.add(source);
+    if (route) {
+      try { source.disconnect?.(); } catch { /* optional on mobile */ }
+      (route.side ? this.spatial : this.centered).push(route);
+    }
+  }
+
+  // Count scheduled sounds as well. Some mini-game hosts omit onended.
+  private startVoice(source: AudioScheduledSourceNode, when: number, offset?: number, route?: VoiceRoute): void {
+    if (this.voices.size >= 24) {
+      const oldest = this.voices.keys().next().value;
+      if (oldest) this.release(oldest, true);
+    }
+    source.onended = () => this.release(source);
+    this.voices.set(source, route);
+    try {
+      if (offset) (source as AudioBufferSourceNode).start(when, offset);
+      else source.start(when);
+    } catch (err) {
+      this.release(source);
+      throw err;
+    }
   }
 
   private ensureContext(): AudioContext | null {
@@ -209,7 +282,7 @@ export class MintAudio {
     if (this.ctx.state === 'suspended' || String(this.ctx.state) === 'interrupted') {
       try { this.ctx.resume?.()?.catch?.(() => {}); } catch { return null; }
     }
-    if (this.effectsOn && !this.decodingStarted) {
+    if (this.effectsOn && !this.transitioning && !this.decodingStarted) {
       this.decodingStarted = true;
       this.decodeAllSamples(this.ctx);
     }
@@ -222,7 +295,7 @@ export class MintAudio {
       Number(b.startsWith('ui_click')) - Number(a.startsWith('ui_click')));
     let cursor = 0;
     const batch = () => {
-      if (!this.visible || !this.effects || this.interrupted) {
+      if (!this.visible || !this.effects || this.interrupted || this.transitioning) {
         this.decodingStarted = false;
         return;
       }
@@ -267,16 +340,19 @@ export class MintAudio {
       const src = ctx.createBufferSource();
       src.buffer = buf;
       if (src.playbackRate) src.playbackRate.value = clamp(rate * (1 + (Math.random() * 2 - 1) * jitter), 0.55, 2);
-      const g = ctx.createGain();
-      g.gain.value = gain * (1 + (Math.random() * 2 - 1) * jitter * 0.45);
-      src.connect(g);
-      if (pan && ctx.createStereoPanner) {
-        const side = ctx.createStereoPanner();
-        side.pan.value = clamp(pan, -1, 1) * 0.58;
-        g.connect(side);
-        side.connect(this.sfxBus);
-      } else g.connect(this.sfxBus);
-      this.startVoice(src, ctx.currentTime + delay, this.offsets.get(key));
+      const stereo = pan !== 0 && typeof ctx.createStereoPanner === 'function';
+      let route = (stereo ? this.spatial : this.centered).pop();
+      if (!route) {
+        const volume = ctx.createGain();
+        const side = stereo ? ctx.createStereoPanner() : undefined;
+        volume.connect(side ?? this.sfxBus);
+        side?.connect(this.sfxBus);
+        route = { volume, side };
+      }
+      if (route.side) route.side.pan.value = clamp(pan, -1, 1) * 0.58;
+      route.volume.gain.value = gain * (1 + (Math.random() * 2 - 1) * jitter * 0.45);
+      src.connect(route.volume);
+      this.startVoice(src, ctx.currentTime + delay, this.offsets.get(key), route);
       return true;
     } catch {
       return false;
@@ -289,10 +365,16 @@ export class MintAudio {
     const previous = this.lastPicked.get(kind) ?? Math.floor(Math.random() * 3);
     const variant = (previous + 1 + Math.floor(Math.random() * 2)) % 3;
     this.lastPicked.set(kind, variant);
-    const key = kind + variant;
+    let key = kind + variant;
+    if (!this.buffers.has(key)) key = kind + 0;
     if (!this.buffers.has(key)) {
-      try { this.buffers.set(key, makeFoley(ctx, kind, variant)); }
-      catch { return false; }
+      const soft = kind === 'rub' || kind === 'felt';
+      key = soft ? 'brush' : 'tick';
+      if (!this.buffers.has(key)) {
+        try { this.buffers.set(key, attack(ctx, soft)); }
+        catch { return false; }
+      }
+      if (kind === 'seat' || kind === 'catch') rate *= 0.73;
     }
     return this.playBufferKey(key, gain, rate, delay, 0.034, pan);
   }
@@ -377,7 +459,7 @@ export class MintAudio {
       this.fallbackTone(1180 * rate, gain * 0.12, 0.08, delay, 'sine');
     }
     if (kind !== 'return' && depth) {
-      this.grain('seat', gain * 0.49, rate * 0.88, pan, delay + 0.009);
+      this.grain('seat', gain * 0.37, rate * 0.88, pan, delay + 0.009);
     }
   }
 

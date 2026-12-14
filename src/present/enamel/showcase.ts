@@ -81,6 +81,9 @@ export class Showcase {
   get titleAlpha() { return this.moving ? 1 - ease(this.seconds / 0.33) : Number(this.shown); }
   // Hardware and its coin emblems share the fixed game projection from this point.
   get gameAlpha() { return this.moving ? ease((this.seconds - 1.055) / 0.405) : Number(!this.shown); }
+  // Only the source and destination artwork change. Opacity and travel
+  // are uniforms, so the same two canvas stamps can run at any frame rate.
+  get layerKey() { return this.gameAlpha > 0.01 ? 'arrival' : 'departure'; }
   get changingLabel() { return this.moving && this.seconds < 0.28; }
   get plunger() { return this.moving ? 0.78 * Math.sin(Math.PI * clamp(this.seconds / 0.54)) : 0; }
   home() {

@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { CoinType } from '../../core/types';
-import { HAS_DOM, makeCanvas } from '../../platform';
+import { HAS_DOM, TOUCH_WEB, makeCanvas } from '../../platform';
 import { BARREL_HALF_DEPTH, COIN_PROFILE, COIN_TILT, PITCH, type Point3 } from './layout';
 import { windowLight } from './surface';
 
@@ -28,7 +28,8 @@ const pigments = colors.map((hex) =>
 const slate = new T.Color(0.19, 0.28, 0.37);
 const poolSize = 320;
 const side = 8;
-const tile = HAS_DOM ? 256 : 128;
+const desktop = HAS_DOM && !TOUCH_WEB;
+const tile = desktop ? 256 : TOUCH_WEB ? 160 : 128;
 
 export function giltText(
   ctx: CanvasRenderingContext2D,
@@ -75,10 +76,10 @@ function disc() {
   const pos: number[] = [],
     normals: number[] = [],
     indices: number[] = [];
-  const segments = HAS_DOM ? 96 : 40;
+  const segments = desktop ? 96 : TOUCH_WEB ? 48 : 40;
   // At phone scale the narrowest rings fall on the same pixel. Keep both
   // normal discontinuities at the gold rim and the full rotating reverse.
-  const rings = HAS_DOM ? COIN_PROFILE : COIN_PROFILE.filter((_, i) => i !== 1 && i !== 3 && i !== 4);
+  const rings = desktop ? COIN_PROFILE : COIN_PROFILE.filter((_, i) => i !== 1 && i !== 3 && i !== 4);
   let ring = 0;
   let prevFinish = -1;
   for (const s of [-1, 1]) {

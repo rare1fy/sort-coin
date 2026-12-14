@@ -8,6 +8,60 @@ afterEach(() => {
 });
 
 describe('Sound feedback on mini-game hosts', () => {
+  it('keeps cold sounds audible without synthesizing complete takes on a touch or during the camera move', () => {
+    vi.useFakeTimers();
+    const takes: number[] = [];
+    const voices: { start: ReturnType<typeof vi.fn>; onended?: () => void; loop?: boolean }[] = [];
+    const ctx = {
+      sampleRate: 48000, currentTime: 0, destination: {},
+      createGain: vi.fn(() => ({ gain: { value: 0 }, connect() {} })),
+      createStereoPanner: vi.fn(() => ({ pan: { value: 0 }, connect() {} })),
+      createBuffer: (channels: number, count: number, sampleRate: number) => {
+        takes.push(count);
+        const data = Array.from({ length: channels }, () => new Float32Array(count));
+        return { sampleRate, length: count, getChannelData: (i: number) => data[i] };
+      },
+      createBufferSource: () => {
+        const src = { start: vi.fn(), stop() {}, connect() {}, disconnect() {} };
+        voices.push(src);
+        return src;
+      },
+    };
+    vi.stubGlobal('wx', { createWebAudioContext: () => ctx });
+    const audio = new MintAudio();
+    audio.unlock();
+    audio.playSelect(10, 0);
+    expect(voices.length).toBeGreaterThanOrEqual(10);
+    expect(voices.every(s => s.start.mock.calls.length === 1)).toBe(true);
+    expect(takes.filter(n => n > 1200)).toEqual([]);
+    audio.setTransitioning(true);
+    vi.runAllTimers();
+    const budget = takes.length;
+    for (let i = 0; i < 15; i++) {
+      ctx.currentTime += 0.03;
+      audio.playFidget('rim', 3, 0.5, -0.4);
+      audio.playFidget('drop', 2, 0.5, 0.7);
+    }
+    expect(takes.length).toBe(budget);
+    expect(voices.length).toBeGreaterThan(30);
+    audio.setTransitioning(false);
+    vi.runAllTimers();
+    expect(takes.some(n => n > 1200 && n < 10000)).toBe(true);
+    expect(voices.filter(s => s.loop)).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+    const warm = takes.length;
+    const finish = () => voices.splice(0).forEach(src => { if (!src.loop) src.onended?.(); });
+    finish();
+    const routes = ctx.createGain.mock.calls.length + ctx.createStereoPanner.mock.calls.length;
+    for (let i = 0; i < 40; i++) {
+      ctx.currentTime += 0.16;
+      audio.playFidget('rub', 4, 0.52, i % 2 ? -0.4 : 0.3);
+      finish();
+    }
+    expect(ctx.createGain.mock.calls.length + ctx.createStereoPanner.mock.calls.length - routes).toBeLessThanOrEqual(4);
+    expect(takes).toHaveLength(warm);
+  });
+
   it('keeps the master, effects and environment independent across saves and legacy mute flags', () => {
     const a = new MintAudio();
     a.restore({ muted: true });

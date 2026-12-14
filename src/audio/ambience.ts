@@ -28,7 +28,7 @@ function* room(ctx: AudioContext, rain: boolean) {
   let a = 0, c = 0, d = 0, e = 0, f = 0, g = 0, dcL = 0, dcR = 0;
   let level = 1, target = 1;
   for (let i = 0; i < roomFrames + overlap; i++) {
-    if (!(i % 6144)) yield;
+    if (!(i % 1536)) yield;
     if (!(i % (rain ? 4096 : 1536))) target = 1 + (rand() - 0.5) * (rain ? 0.42 : 0.62);
     level += (target - level) * (rain ? 0.00023 : 0.001);
     // A cascade of leaky integrators rolls off high hiss and sub-bass.
@@ -66,7 +66,7 @@ function* detail(ctx: AudioContext, rain: boolean) {
   // Impacts in short groups at the same position, with longer pauses between
   // bursts of crackling. Vary contact size, damping and the first reflection.
   for (let event = 0; start < detailFrames; event++) {
-    if (!(event % 12)) yield;
+    if (!(event % 2)) yield;
     const close = rand() < 0.12;
     const pitch = (rain ? 740 : 660) + rand() * (close ? 670 : rain ? 2050 : 4110);
     const omega = Math.PI * 2 * pitch / hz;
@@ -109,10 +109,22 @@ function* compose(ctx: AudioContext, scene: AmbienceScene) {
 
 type Layers = { gain: GainNode; sources: AudioBufferSourceNode[]; start: number };
 
+// Yield between short render jobs. Browsers run them after the frame, while
+// mini-game hosts without idle callbacks can still cancel on hide / camera moves.
+export function whenAudioIdle(job: () => void, fallbackMs = 8) {
+  if (typeof requestIdleCallback === 'function' && typeof cancelIdleCallback === 'function') {
+    const id = requestIdleCallback(job, { timeout: 45 });
+    return () => cancelIdleCallback(id);
+  }
+  const id = setTimeout(job, fallbackMs);
+  return () => clearTimeout(id);
+}
+
 export class Ambience {
   private active = false;
   private readonly build: ReturnType<typeof compose>;
-  private timer?: ReturnType<typeof setTimeout>;
+  private cancelJob?: () => void;
+  private paused = false;
   private loops?: AudioBuffer[];
   private playing?: Layers;
   private stopAt = 0;
@@ -121,16 +133,27 @@ export class Ambience {
     this.build = compose(ctx, scene);
   }
 
+  setPreparingPaused(pause: boolean) {
+    if (pause === this.paused) return;
+    this.paused = pause;
+    if (pause) {
+      this.cancelJob?.();
+      this.cancelJob = undefined;
+    } else if (this.active && !this.loops && typeof this.ctx.createBuffer === 'function') {
+      this.cancelJob = whenAudioIdle(this.prepare);
+    }
+  }
+
   setActive(on: boolean) {
     if (on === this.active) return;
     this.active = on;
     if (on) {
       if (this.loops) this.play(this.loops);
-      else if (typeof this.ctx.createBuffer === 'function') this.timer = setTimeout(this.prepare, 0);
+      else if (!this.paused && typeof this.ctx.createBuffer === 'function') this.cancelJob = whenAudioIdle(this.prepare);
       return;
     }
-    if (this.timer !== undefined) clearTimeout(this.timer);
-    this.timer = undefined;
+    this.cancelJob?.();
+    this.cancelJob = undefined;
     const layers = this.playing;
     this.playing = undefined;
     if (!layers) return;
@@ -151,12 +174,20 @@ export class Ambience {
   // Spend a small, bounded slice of work between frames on the first visit.
   // Once built, looping is entirely on the audio thread.
   private prepare = () => {
-    this.timer = undefined;
-    if (!this.active) return;
+    this.cancelJob = undefined;
+    if (!this.active || this.paused) return;
     try {
-      const result = this.build.next();
-      if (result.done) this.play(this.loops = result.value);
-      else this.timer = setTimeout(this.prepare, 5);
+      const now = typeof performance !== 'undefined' && performance.now ? () => performance.now() : Date.now;
+      const until = now() + 0.9;
+      for (let i = 0; i < 8; i++) {
+        const result = this.build.next();
+        if (result.done) {
+          this.play(this.loops = result.value);
+          return;
+        }
+        if (now() >= until) break;
+      }
+      this.cancelJob = whenAudioIdle(this.prepare);
     } catch { /* Some mini-game hosts only implement decoded audio. */ }
   };
 

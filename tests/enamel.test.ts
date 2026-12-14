@@ -52,6 +52,15 @@ describe('Enamel table projection', () => {
     expect(renderScale(412, 740, 4)).toBe(2);
   });
 
+  it('caps the in-app browser even on a 3x or zoomed touch screen', () => {
+    for (const [w, h] of [[320, 568], [390, 844], [412, 915], [768, 1024]]) {
+      const scale = renderScale(w, h, 3, true, true);
+      expect(scale).toBeLessThanOrEqual(2);
+      expect(w * h * scale ** 2).toBeLessThanOrEqual(1_400_001);
+    }
+    expect(renderScale(390, 844, 3, true, false)).toBe(3);
+  });
+
   it('only downsizes after sustained slow motion, on a settled frame', () => {
     const budget = new MiniResolution();
     for (let i = 0; i < 100; i++) expect(budget.observe(false, 0.05)).toBe(false);

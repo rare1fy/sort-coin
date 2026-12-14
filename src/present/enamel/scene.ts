@@ -1,5 +1,6 @@
 import * as T from 'three';
-import { HAS_DOM, makeCanvas } from '../../platform';
+import { HAS_DOM, TOUCH_WEB, makeCanvas } from '../../platform';
+import { ShowcaseShadows } from './contacts';
 import { Showcase } from './showcase';
 import { DISTANCE, FOOT, PITCH, slotX, slotY, cos, sin, perspective, unproject, type EnamelLayout } from './layout';
 import { tray, lid, badge, plunger } from './model';
@@ -15,12 +16,21 @@ function flatLayer(map: T.Texture) {
   const m = new T.Mesh(
     new T.PlaneGeometry(2, 2),
     new T.ShaderMaterial({
-      uniforms: { art: { value: map } },
+      uniforms: { art: { value: map }, slide: { value: new T.Vector3(0, 0, 1) } },
       depthTest: false,
       depthWrite: false,
       transparent: true,
       vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
-      fragmentShader: `uniform sampler2D art; varying vec2 vUv;void main(){gl_FragColor=texture2D(art,vUv);}`,
+      fragmentShader: `
+        uniform sampler2D art;
+        uniform vec3 slide;
+        varying vec2 vUv;
+        void main(){
+          vec2 uv=vUv;
+          uv.y+=mix(slide.y,-slide.x,step(.5,uv.y));
+          vec4 ink=texture2D(art,uv);
+          gl_FragColor=vec4(ink.rgb,ink.a*slide.z);
+        }`,
     }),
   );
   m.frustumCulled = false;
@@ -70,6 +80,10 @@ export class EnamelTable {
   private cap = new T.Mesh(plunger(true), this.finish);
   private hud = new T.CanvasTexture(makeCanvas(2, 2));
   private overlay = new T.Scene();
+  private ink = flatLayer(this.hud);
+  readonly contacts = new ShowcaseShadows();
+  private rise = 0;
+  dockShift = 0;
   private label = '';
   private scale = 1;
   private L!: EnamelLayout;
@@ -148,7 +162,9 @@ export class EnamelTable {
       tex.generateMipmaps = false;
       tex.minFilter = T.LinearFilter;
     }
-    this.overlay.add(flatLayer(this.hud), this.sparks.mesh);
+    this.overlay.add(this.ink, this.sparks.mesh);
+    // Even a quiet lobby needs the first plunger glint ready on touch.
+    this.renderer.compile(this.overlay, this.camera);
     if (HAS_DOM) void this.loadFont();
     const wake = () => {
       this.invalidated = true;
@@ -186,7 +202,7 @@ export class EnamelTable {
     // The platform adapter may have already changed the canvas dimensions.
     // Always update Three's own viewport alongside the camera aspect.
     this.renderer.setSize(Math.round(L.W * dpr), Math.round(L.H * dpr), false);
-    const shadeScale = Math.min(HAS_DOM ? 2 : 1, dpr);
+    const shadeScale = Math.min(HAS_DOM && !TOUCH_WEB ? 2 : 1, dpr);
     for (const tex of [this.hud, this.shadow]) {
       const ratio = tex === this.hud ? dpr : shadeScale;
       const w = Math.round(L.W * ratio), h = Math.round(L.H * ratio);
@@ -257,7 +273,7 @@ export class EnamelTable {
 
   begin(button: string, press: number, shakeX: number, shakeY: number, hudKey: string, shadeKey: string) {
     this.uploadHud = this.invalidated || !hudKey || this.hudKey !== hudKey;
-    this.uploadShade = this.invalidated || !shadeKey || this.shadeKey !== shadeKey;
+    this.uploadShade = !this.showcase.shown && (this.invalidated || !shadeKey || this.shadeKey !== shadeKey);
     this.hudKey = hudKey;
     this.shadeKey = shadeKey;
     this.invalidated = false;
@@ -265,7 +281,17 @@ export class EnamelTable {
     if (this.uploadHud) this.ctx.clearRect(0, 0, L.W, L.H);
     if (this.uploadShade) this.shade.clearRect(0, 0, L.W, L.H);
     this.hardware.begin(L, this.uploadHud);
-    if (this.showcase.shown) this.showcase.frame(L);
+    const display = this.showcase;
+    if (display.shown) {
+      display.frame(L);
+      this.contacts.begin(L.W, L.H);
+    }
+    const arrival = display.moving && display.layerKey === 'arrival';
+    const alpha = display.moving ? (arrival ? display.gameAlpha : display.titleAlpha) : 1;
+    this.rise = arrival ? (1 - alpha) * L.trayY : 0;
+    this.dockShift = arrival ? (1 - alpha) * (L.H - L.dockY + 10) : 0;
+    this.ink.visible = alpha > 0;
+    this.ink.material.uniforms.slide.value.set(this.rise / L.H, this.dockShift / L.H, alpha);
     this.sparks.begin(L.W, L.H);
     this.floor.uniforms.rack.value.w = 0;
     this.batch.begin();
@@ -283,10 +309,11 @@ export class EnamelTable {
     if (this.label !== button && button) this.drawLabel(button);
   }
 
-  goals(g: GoalSeat, zoom: number, dockY = this.L.dockY) {
+  goals(g: GoalSeat, zoom: number) {
+    if (this.rise) g = { ...g, y: g.y - this.rise };
     const L = this.L,
       pos = toolSeat(L, 3, 0, 0);
-    this.floor.uniforms.rack.value.set(L.W / 2, pos.y + dockY - L.dockY, pos.x - L.W / 2, pos.s);
+    this.floor.uniforms.rack.value.set(L.W / 2, pos.y + this.dockShift, pos.x - L.W / 2, pos.s);
     this.floor.uniforms.plaque.value.set(L.W / 2, g.y, g.size * zoom, g.width);
     this.hardware.goals(g, zoom);
   }
@@ -355,6 +382,8 @@ export class EnamelTable {
       a[1], a[5], a[13] - FOOT * a[9],
       a[3], a[7], a[15] - FOOT * a[11],
     ).invert();
+    this.finish.uniforms.shade.value = this.showcase.shown
+      ? this.contacts.draw(r, camera) : this.shadow;
     r.render(this.scene, camera);
     if (this.base.visible) r.render(this.controls, this.camera);
     if (this.uploadHud) this.hud.needsUpdate = true;

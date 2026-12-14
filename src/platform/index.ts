@@ -9,6 +9,11 @@ export const HAS_DOM: boolean =
   typeof wx === 'undefined' &&
   typeof tt === 'undefined';
 
+// Embedded phone browsers expose the DOM, yet share the GPU budget of
+// mobile mini games. Leave desktop supersampling and mouse input alone.
+export const TOUCH_WEB = HAS_DOM && typeof navigator !== 'undefined' &&
+  (navigator.maxTouchPoints > 0 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
+
 export type VibeLevel = 'light' | 'medium' | 'heavy';
 
 export interface SafeArea {

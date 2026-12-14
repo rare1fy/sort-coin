@@ -35,9 +35,10 @@ export function menuBounds(L: LayoutMetrics, height: number) {
 
 // Keep the browser's zoom headroom. Bound both tile memory and resolve
 // bandwidth on the multisampled mini-game canvas, including tablets.
-export function renderScale(w: number, h: number, deviceScale: number, web = false) {
-  const budget = web ? 6_400_000 : 1_400_000;
-  return Math.min(web ? 4 : 2, Math.max(web ? 2 : 1.5, deviceScale), Math.sqrt(budget / (w * h)));
+export function renderScale(w: number, h: number, deviceScale: number, web = false, touch = false) {
+  const desktop = web && !touch;
+  const budget = desktop ? 6_400_000 : 1_400_000;
+  return Math.min(desktop ? 4 : 2, Math.max(web ? 2 : 1.5, deviceScale), Math.sqrt(budget / (w * h)));
 }
 
 // Observe consecutive animation frames only. Move to the lighter buffer

@@ -50,7 +50,7 @@ import {
   type MoveHintResult,
   type SlotModel,
 } from '../core/types';
-import { G, HAS_DOM, type SafeArea } from '../platform/index';
+import { G, HAS_DOM, TOUCH_WEB, type SafeArea } from '../platform/index';
 
 export interface ToastBanner {
   text: string;
@@ -850,8 +850,8 @@ export class TableView {
     this.cssH = cssH;
     if (this.table) {
       const desktop = HAS_DOM && window.innerWidth > window.innerHeight * 0.64;
-      dpr = renderScale(cssW, cssH, desktop ? 2 * dpr : dpr, HAS_DOM);
-      if (!HAS_DOM) dpr = this.miniResolution.limit(dpr, cssW, cssH);
+      dpr = renderScale(cssW, cssH, desktop ? 2 * dpr : dpr, HAS_DOM, TOUCH_WEB);
+      if (!HAS_DOM || TOUCH_WEB) dpr = this.miniResolution.limit(dpr, cssW, cssH);
     } else dpr = Math.min(2, Math.max(1, dpr));
     this.dpr = dpr;
     this.safe = safe;
@@ -2037,7 +2037,7 @@ export class TableView {
         (this.modalBlend > 0 && this.modalBlend < 1) ||
         this.titleBlend !== Number(st.showTitle);
       const motion =
-        display?.awake ||
+        (!st.drawerOpen && display?.awake) ||
         this.intro ||
         this.boardShakeT ||
         this.flyingCoins.length ||
@@ -2082,7 +2082,7 @@ export class TableView {
         this.dealPressVel ||
         this.dealBurstFlash;
       this.idleUpdate = !running && !this.firstMoveGuide;
-      if (this.table && !HAS_DOM && this.miniResolution.observe(!!running, this.frameSeconds)) {
+      if (this.table && (!HAS_DOM || TOUCH_WEB) && this.miniResolution.observe(!!running, this.frameSeconds)) {
         const next = this.miniResolution.limit(this.dpr, L.W, L.H);
         if (next < this.dpr) {
           this.dpr = next;
@@ -2136,7 +2136,8 @@ export class TableView {
       const tick = frame && liveBadge ? frame + '/' + Math.floor(st.clock * 18) : frame;
       if (tick && this.idleFrame === tick && !this.table?.invalidated) return;
       this.idleFrame = tick;
-      if (!paint && !pulse) hudKey = key;
+      if (entering) hudKey = display!.layerKey;
+      else if (!paint && !pulse) hudKey = key;
       if (!motion && !pulse) shadeKey = this.revision + '/' + st.showTitle + '/' + (rentSec < 0);
     }
     const shake = (this.boardShake * this.boardShakeT) / 0.24;
@@ -2198,7 +2199,7 @@ export class TableView {
       display.draw(L as EnamelLayout, st.snap, table.batch, table.sparks,
         (i, kind, u) => table.cover(i, kind, 0, u),
         i => this.coverKind(st.snap.slots[i], rent),
-        (x, y, size, lift) => { if (table.paintShade) this.enamel.shadow(table.shade, x, y, size, lift); });
+        (x, y, size, lift) => table.contacts.put(x, y, size, lift));
     }
     else {
       this.drawSlotsAndCoins(st);
@@ -2213,21 +2214,18 @@ export class TableView {
 
     // 4. Gameplay HUD + 3-Layer Nested "发币" Plunger Button (fades smoothly in/out against Title!)
     const playAlpha = this.table ? (st.showTitle ? 0 : display!.gameAlpha) : 1 - this.titleBlend;
-    if (!refresh && this.table && !st.showTitle && this.rack)
+    if (!refresh && this.table && playAlpha > 0.01 && this.rack) {
       this.table.goals(this.rack, 1 + Math.sin(this.goalPop * Math.PI) * 0.048);
+      if (entering) this.drawBottomDock(st, false, L);
+    }
     if (refresh) {
       if (playAlpha > 0.01) {
         ctx.save();
-        ctx.globalAlpha = playAlpha;
-        const rise = (1 - playAlpha) * L.trayY;
-        const hud = entering ? {
-          ...L, topY: L.topY - rise, trayY: L.trayY - rise,
-          dockY: L.dockY + (1 - playAlpha) * (L.H - L.dockY + 10),
-        } : L;
+        ctx.globalAlpha = entering ? 1 : playAlpha;
         if (this.table) {
           const g = this.enamel.header(
             this.table,
-            hud,
+            L,
             this.previousDial ? { ...st, snap: this.previousDial } : st,
             this.qaGoalsOverride,
             this.displayGold,
@@ -2245,7 +2243,7 @@ export class TableView {
           }
           this.drawTopHud(st, playAlpha > 0.5);
         }
-        this.drawBottomDock(st, playAlpha > 0.5, hud);
+        this.drawBottomDock(st, playAlpha > 0.5, L);
         ctx.restore();
       }
 
@@ -2260,7 +2258,7 @@ export class TableView {
             '进入游戏',
             true,
           );
-        this.enamel.title(L, st, display?.titleAlpha ?? 1);
+        this.enamel.title(L, st, 1);
       }
 
       // The backdrop owns every pointer throughout the modal transition.
@@ -3732,8 +3730,8 @@ export class TableView {
         if (!this.toolReason.has(type)) this.toolReason.set(type, boosterBlock(snap, type));
         const refill = snap.canRefill && st.videoStatus !== 'off';
         const disabled = !!this.toolReason.get(type) || (!count && snap.gold < boosterPrice(type) && !refill);
-        this.table.hardware.key(type, x, y, s, lift, press, disabled);
-        this.enamel.inventory(x, y, s, count, disabled);
+        this.table.hardware.key(type, x, y + this.table.dockShift, s, lift, press, disabled);
+        if (this.table.paintHud) this.enamel.inventory(x, y, s, count, disabled);
         if (interactive) this.addHit('booster', hit.x, hit.y, hit.w, hit.h, type);
       }
       return;

@@ -7,12 +7,13 @@ const clips: Record<FoleyKind, [number, number]> = {
   seat: [112, 0.75], catch: [155, 0.79], felt: [153, 0.30],
 };
 
-// Frequency (Hz), signed coupling and decay time (ms). The close pairs give
-// a short beating brass tail. The case and its lining damp the low modes.
+// Frequency (Hz), signed coupling and decay time (ms). Preserve the
+// pickup and landing recordings' bright attack. The nearby modes around
+// 5.6 kHz beat briefly, then die out before the next coin arrives.
 type Mode = [number, number, number];
 const brass: Mode[] = [
-  [883, 0.31, 5], [1628, -0.29, 9], [2442, 0.23, 22], [2495, 0.17, 18],
-  [3347, 0.13, 15], [3622, -0.26, 8], [4277, 0.15, 14], [5620, 0.13, 6], [6868, -0.09, 5],
+  [1702, 0.09, 5], [2609, -0.15, 6], [3873, 0.14, 10], [4419, 0.19, 12],
+  [4932, -0.21, 11], [5573, 0.19, 16], [5641, 0.17, 18], [7226, -0.23, 9], [9195, 0.21, 5],
 ];
 const maple: Mode[] = [
   [221, 0.48, 12], [376, -0.37, 8], [673, 0.36, 7], [952, 0.28, 5],
@@ -68,51 +69,51 @@ export function makeFoley(ctx: AudioContext, kind: FoleyKind, variant: number): 
 
   switch (kind) {
     case 'tap': {
-      knock(0, maple, 0.88);
-      grain(0, 5, 1.1, 580, 4900);
-      knock(0.6, brass, 1);
+      knock(0, maple, 0.24);
+      grain(0, 5, 0.95, 2300, 10600);
+      knock(0.18, brass, 1);
       knock(3 + 3 * random(), brass, 0.54, 1.08, 0.66);
       const returnAt = 23 + 10 * random();
       knock(returnAt, brass, 0.32, 0.95, 0.62);
-      grain(returnAt, 5, 0.44, 540, 3600);
+      grain(returnAt, 5, 0.47, 2500, 11400);
       break;
     }
     case 'edge': {
       // One dry reed of the struck rim. A row of these can be heard
       // individually even with only a few milliseconds between attacks.
-      knock(0, brass, 0.89, 0.93, 0.28);
-      knock(0.35, maple, 0.52, 1.48, 0.47);
-      grain(0, 3.9, 0.91, 650, 4500);
+      knock(0, brass, 0.93, 1.05, 0.32);
+      knock(0.35, maple, 0.15, 1.48, 0.47);
+      grain(0, 3.9, 0.82, 3900, 13200);
       knock(4 + 3 * random(), brass, 0.28, 1.02, 0.22);
       break;
     }
     case 'riffle': {
       let t = 0;
-      grain(0, 74, 0.36, 370, 2400);
+      grain(0, 74, 0.18, 1600, 6500);
       for (const weight of [0.84, 1, 0.83, 0.57]) {
-        knock(t, maple, weight * 0.66, 1.15, 0.58);
+        knock(t, maple, weight * 0.2, 1.15, 0.58);
         knock(t, brass, weight, 0.93 + random() * 0.14, 0.46);
-        grain(t, 6, weight, 1200, 5800);
+        grain(t, 6, weight * 0.87, 2300, 11400);
         t += 15 + 8 * random();
       }
       break;
     }
     case 'rub':
-      grain(0, 98, 0.63, 270, 1370);
+      grain(0, 98, 0.49, 390, 2200);
       for (let t = 1; t < 91; t += 6 + 4 * random()) {
         const force = (0.51 + random() * 0.49) * Math.sin(Math.PI * t / 93);
-        grain(t, 4.5, force, 730, 2600);
+        grain(t, 4.5, force, 1100, 5400);
         knock(t, brass, force * 0.39, 0.78, 0.17);
       }
       break;
     case 'seat': {
       const rest = 13 + 8 * random();
-      knock(0, maple, 1.1, 0.94, 1.24);
-      grain(0, 14, 1.22, 160, 2400);
-      knock(1.1, brass, 0.46, 0.94, 0.46);
-      knock(rest, maple, 0.46);
-      knock(rest, brass, 0.39, 1.03, 0.6);
-      grain(rest, 6, 0.64, 640, 4200);
+      knock(0, maple, 0.63, 0.94, 1.05);
+      grain(0, 11, 0.72, 800, 4600);
+      knock(0.21, brass, 0.82, 0.88, 0.62);
+      knock(rest, maple, 0.34);
+      knock(rest, brass, 0.54, 1.03, 0.67);
+      grain(rest, 5, 0.78, 2100, 8300);
       break;
     }
     case 'catch': {

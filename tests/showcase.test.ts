@@ -36,6 +36,25 @@ function pose(coin: Parameters<CoinBatch['put']>) {
 }
 
 describe('Showcase to table', () => {
+  it('uses only two painted HUD poses while the lens, title and tool rack move continuously', () => {
+    for (const dt of [1 / 120, 1 / 60, 1 / 30]) {
+      const d = new Showcase();
+      d.home();
+      d.start();
+      const stamps = new Set<string>();
+      let dim = 0, hidden = 0, slide = 0;
+      while (d.moving) {
+        stamps.add(d.layerKey);
+        if (d.titleAlpha > 0 && d.titleAlpha < 1) dim++;
+        if (d.titleAlpha === 0 && d.gameAlpha === 0) hidden++;
+        if (d.gameAlpha > 0 && d.gameAlpha < 1) slide++;
+        d.advance(dt);
+      }
+      expect(stamps.size).toBe(2);
+      expect(Math.min(dim, hidden, slide)).toBeGreaterThan(7);
+    }
+  });
+
   it('assigns each well once and seats every coin before restoring controls', () => {
     expect(new Set(origins).size).toBe(15);
     for (let i = 0; i < 15; i++) for (let j = 0; j < 10; j++) {

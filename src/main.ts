@@ -484,7 +484,10 @@ function bootstrap(): void {
     switch (hit.id) {
       case 'title_start_main':
         if (!showTitle) return;
-        if (!engine.isNoMoreMoves) view.showcase?.start();
+        if (!engine.isNoMoreMoves) {
+          view.showcase?.start();
+          audio.setTransitioning(!!view.showcase?.moving);
+        }
         showTitle = drawerOpen = false;
         engine.resumeMainCampaign();
         syncAll();
@@ -1024,6 +1027,7 @@ function bootstrap(): void {
       (snap.mode === GameMode.CalendarSingle ? snap.calendarStatus !== 'playing' : snap.isNoMoreMoves);
 
     view.update(dt, { showTitle, drawerOpen, modalOpen, snap });
+    audio.setTransitioning(!!view.showcase?.moving);
     view.render({
       snap, celebration, star, starTime,
       muted: audio.muted, effects: audio.effects, scene: audio.scene,
