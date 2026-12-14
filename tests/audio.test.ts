@@ -85,20 +85,29 @@ describe('Sound feedback on mini-game hosts', () => {
     audio.chooseScene('off');
     audio.unlock();
     expect(direct).toHaveLength(1);
-    expect(direct[0].value).toBeGreaterThan(0.4);
-    expect(direct[0].value).toBeLessThanOrEqual(compressed ? 0.64 : 0.5);
+    expect(direct[0].value).toBeGreaterThan(compressed ? 0.8 : 0.5);
+    expect(direct[0].value).toBeLessThanOrEqual(compressed ? 0.85 : 0.55);
     if (compressed) expect(compressor.connect).toHaveBeenCalledWith(expect.objectContaining({ gain: direct[0] }));
 
     // Three identical landings queued in one frame, out of time order.
     for (const delay of [0, 0.08, 0.004]) audio.playMove(1, 2, 0, 'move', delay);
     expect(hits.map(h => h.time)).toEqual([1, 1.08, 1.004]);
     expect(hits[1].level).toBeGreaterThan(hits[0].level * 0.95);
-    expect(hits[2].level).toBeLessThan(hits[0].level * 0.8);
-    expect(hits[2].level).toBeGreaterThan(hits[0].level * 0.5);
+    expect(hits[2].level).toBeLessThan(hits[0].level * 0.45);
+    expect(hits[2].level).toBeGreaterThan(hits[0].level * 0.3);
     audio.muted = true;
     audio.muted = false;
+
+    // Even identical in-phase attacks have a bounded sum. No coins are
+    // skipped and the next isolated hit recovers the original strength.
+    hits.length = 0;
+    for (let i = 0; i < 8; i++) audio.playMove(1);
+    expect(hits).toHaveLength(8);
+    expect(hits.every(h => h.time === 1 && h.level > 0)).toBe(true);
+    expect(hits.reduce((sum, h) => sum + h.level, 0)).toBeLessThan(1.8 * hits[0].level);
+    ctx.currentTime += 0.1;
     audio.playMove(1);
-    expect(hits[3].level).toBeGreaterThan(hits[0].level * 0.95);
+    expect(hits[8].level / hits[0].level).toBeCloseTo(1, 1);
   });
 
   it('saves the smash for a broken box and plays one unlock for simultaneous rewards', () => {

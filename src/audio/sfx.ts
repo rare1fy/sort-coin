@@ -339,15 +339,15 @@ export class MintAudio {
           comp.ratio.value = 4;
           comp.attack.value = 0.004;
           comp.release.value = 0.16;
-          // Browser compressors add make-up gain. Leave 4 dB after that
-          // stage for short impacts and the independently mixed room.
+          // Leave 1.5 dB after browser make-up gain. The per-voice mix
+          // below does the heavier reduction only during a burst.
           const trim = ctx.createGain();
-          trim.gain.value = 0.63;
+          trim.gain.value = 0.84;
           comp.connect(trim);
           trim.connect(output);
           output = comp;
         } catch { /* A compressor is optional on mobile hosts. */ }
-        bus.gain.value = output === ctx.destination ? 0.46 : 0.77;
+        bus.gain.value = output === ctx.destination ? 0.52 : 0.77;
         bus.connect(output);
         this.sfxBus = bus;
         this.ctx = ctx;
@@ -408,16 +408,20 @@ export class MintAudio {
 
   private readonly offsets = new Map<string, number>();
 
-  // Measure neighbouring attacks by their playback time. A whole roll may
-  // be scheduled in one frame, while its individual hits are well apart.
+  // A frame can queue an entire roll, even in reverse order. Use playback
+  // times and the requested levels of at most 24 voices. The extra 10 ms
+  // window catches coincident strikes. The longer one softens rapid runs.
   private attackGain(when: number, gain: number): number {
     let overlap = 0;
     for (const voice of this.voices.values()) {
       if (!voice) continue;
       const dt = Math.abs(when - voice.onset);
-      if (dt < 0.03) overlap += (1 - dt / 0.03) * voice.level * voice.level;
+      if (dt >= 0.075) continue;
+      const weight = 1 - dt / 0.075 + Math.max(0, 1 - dt / 0.01);
+      overlap += weight * voice.level * voice.level;
     }
-    return gain / Math.sqrt(1 + 2 * overlap);
+    // Inverse square keeps even in-phase copies from summing indefinitely.
+    return gain / (1 + 0.9 * overlap) ** 2;
   }
 
   private playBufferKey(key: string, gain = 0.85, rate = 1, delay = 0, jitter = 0.015, pan = 0): boolean {
