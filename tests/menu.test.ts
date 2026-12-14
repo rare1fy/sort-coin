@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { sceneIds } from '../src/audio/scenes';
 import { CALENDAR_LEVELS } from '../src/core/data/calendarLevels';
 import { PocketSortEngine } from '../src/core/engine';
 import { readJournal } from '../src/core/journal';
@@ -87,13 +88,23 @@ describe('Player menu', () => {
     expect(targets('retry').some((t) => t.id === 'btn_restart')).toBe(true);
   });
 
-  it('offers silent, rainy and fireside rooms in both settings panels without covering other actions', () => {
+  it('keeps all 12 rooms and volume controls reachable through settings on a compact phone', () => {
     for (const lobby of [true, false]) {
-      const entries = targets('settings', lobby, 0, 1, true, 120, new Preview());
+      const settings = targets('settings', lobby, 0, 1, true, 120, new Preview());
+      expect(settings.some(b => b.id === 'drawer_tab' && b.payload === 'ambience')).toBe(true);
+      const entries = targets('ambience', lobby, 0, 1, true, 120, new Preview());
       const scenes = entries.filter(h => h.id === 'btn_scene');
-      expect(scenes.map(b => b.payload)).toEqual(['off', 'rain', 'fire']);
-      for (const b of scenes) {
-        expect(b.w).toBeGreaterThan(50);
+      expect(sceneIds).toHaveLength(12);
+      expect(scenes.map(b => b.payload)).toEqual([...sceneIds, 'off']);
+      const volumes = entries.filter(h => h.id === 'btn_room_volume');
+      expect(volumes.map(b => b.payload)).toEqual([1, 2, 3]);
+      expect(entries.find(b => b.id === 'drawer_tab')?.payload).toBe('settings');
+      for (const b of [...scenes, ...volumes]) {
+        expect(b.y).toBeGreaterThan(82);
+        expect(b.y + b.h).toBeLessThan(540);
+        expect(b.x).toBeGreaterThan(0);
+        expect(b.x + b.w).toBeLessThan(320);
+        expect(b.w).toBeGreaterThan(44);
         expect(b.h).toBeGreaterThan(40);
         for (const h of entries.filter(v => v !== b && v.id !== 'drawer_noop' && v.id !== 'close_drawer')) {
           expect(b.y + b.h <= h.y || h.y + h.h <= b.y ||

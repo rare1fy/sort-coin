@@ -1,4 +1,5 @@
 // Enamel coin table: shared campaign, audio, controls and persistence.
+import { isScene, isVolume } from './audio/scenes';
 import { MintAudio, type SoundPreferences } from './audio/sfx';
 import { CALENDAR_LEVELS } from './core/data/calendarLevels';
 import { knownCampaign } from './core/save';
@@ -440,7 +441,7 @@ function bootstrap(): void {
     }
     if (hit.id === 'buy_tool' || hit.id === 'cancel_tool') return;
     if ((hit.id === 'booster' || hit.id === 'btn_hint') && !playable()) return;
-    if (hit.id !== 'drawer_noop' && hit.id !== 'btn_scene' && hit.id !== 'btn_effects' && hit.id !== 'btn_mute')
+    if (hit.id !== 'drawer_noop' && hit.id !== 'btn_scene' && hit.id !== 'btn_room_volume' && hit.id !== 'btn_effects' && hit.id !== 'btn_mute')
       audio.playButton();
     if (__GM_ENABLED__ && gm && hit.id.startsWith('gm_')) {
       if ((hit.id === 'gm_badge' && gm.active && !drawerOpen) ||
@@ -664,9 +665,13 @@ function bootstrap(): void {
         persist();
         return;
       case 'btn_scene':
-        if (hit.payload !== 'off' && hit.payload !== 'rain' && hit.payload !== 'fire') return;
+        if (!drawerOpen || drawerTab !== 'ambience' || !isScene(hit.payload)) return;
         audio.chooseScene(hit.payload);
-        audio.playButton();
+        persist();
+        return;
+      case 'btn_room_volume':
+        if (!drawerOpen || drawerTab !== 'ambience' || !isVolume(hit.payload)) return;
+        audio.chooseVolume(hit.payload);
         persist();
         return;
       case 'btn_effects':
@@ -764,7 +769,8 @@ function bootstrap(): void {
       return;
     }
     if (drawerOpen && code === 'Escape' && type === 'down') {
-      drawerOpen = false;
+      if (drawerTab === 'ambience') drawerTab = 'settings';
+      else drawerOpen = false;
       return;
     }
     if (showTitle) return;
@@ -833,6 +839,7 @@ function bootstrap(): void {
       drawerTab,
       calendarPage,
       muted: audio.muted, effects: audio.effects, scene: audio.scene,
+      roomVolume: audio.roomVolume, roomStatus: audio.roomStatus,
       vibration: VIBE.on,
       pressing: controls.busy,
       entering: !!view.showcase?.moving,
@@ -1031,6 +1038,7 @@ function bootstrap(): void {
     view.render({
       snap, celebration, star, starTime,
       muted: audio.muted, effects: audio.effects, scene: audio.scene,
+      roomVolume: audio.roomVolume, roomStatus: audio.roomStatus,
       vibration: VIBE.on,
       showTitle,
       drawerOpen,

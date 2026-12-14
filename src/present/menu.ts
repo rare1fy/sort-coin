@@ -1,3 +1,4 @@
+import { roomPicker, roomSelector } from './roomPicker';
 import { CALENDAR_LEVELS } from '../core/data/calendarLevels';
 import { CAMPAIGNS } from '../core/data/stagesData';
 import { GameMode, SingleLevelFailType, WinStreakRewardType, type EngineSnapshot } from '../core/types';
@@ -11,7 +12,7 @@ import { button, cabinet, crest, stud, trimHeld } from './enamel/trim';
 import { menuBounds } from './enamel/layout';
 import type { LayoutMetrics, Render2DState } from './view2d';
 
-export type DrawerTab = 'settings' | 'gm' | 'calendar' | 'day' | 'campaign' | 'retry' | 'help' | 'tools' | 'obstacles' | 'journal' | 'slot';
+export type DrawerTab = 'settings' | 'ambience' | 'gm' | 'calendar' | 'day' | 'campaign' | 'retry' | 'help' | 'tools' | 'obstacles' | 'journal' | 'slot';
 export const GM =
   __GM_ENABLED__ && HAS_DOM && typeof location !== 'undefined' && new URLSearchParams(location.search).get('gm') === '1';
 export const calendarsPerPage = 20;
@@ -22,7 +23,7 @@ type Paint = Pick<EnamelHud, 'c' | 'text' | 'key' | 'choice' | 'sparkle' | 'font
 type Context = CanvasRenderingContext2D;
 type MenuState = Pick<
   Render2DState,
-  'showTitle' | 'drawerOpen' | 'calendarPage' | 'completedCalendars' | 'pausedDays' | 'muted' | 'effects' | 'scene' | 'vibration'
+  'showTitle' | 'drawerOpen' | 'calendarPage' | 'completedCalendars' | 'pausedDays' | 'muted' | 'effects' | 'scene' | 'roomVolume' | 'roomStatus' | 'vibration'
   | 'gm' | 'journal' | 'journalPage' | 'journalReceipt' | 'day' | 'slotOffer' | 'saveNotice'
 > & { snap: EngineSnapshot };
 
@@ -468,7 +469,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     journal = tab === 'journal',
     slot = tab === 'slot';
   const c = p.c;
-  const height = tab === 'gm' ? (gm?.active ? 526 : 490) : help ? 464 : calendar ? 470 : debug ? 456 : retry ? 274 : day ? 358 :
+  const height = tab === 'ambience' ? 498 : tab === 'gm' ? (gm?.active ? 526 : 490) : help ? 464 : calendar ? 470 : debug ? 456 : retry ? 274 : day ? 358 :
     journal ? 450 : slot ? 302 : (st.showTitle ? 388 : 452) + (gm ? 52 : 0);
   const bounds = menuBounds(L, height);
   const { x, w } = bounds;
@@ -492,7 +493,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   c.translate(-cx, -cy);
   hit('drawer_noop', x, y, w, h);
   cabinet(c, x, y, w, h, true);
-  const title = __GM_ENABLED__ && tab === 'gm' ? 'GM 验收' : day ? '日历 ' + st.day : journal ? '藏币册' : slot ? '提前开槽' : help
+  const title = tab === 'ambience' ? '环境音' : __GM_ENABLED__ && tab === 'gm' ? 'GM 验收' : day ? '日历 ' + st.day : journal ? '藏币册' : slot ? '提前开槽' : help
     ? '玩法说明'
     : calendar
       ? '日历挑战'
@@ -522,7 +523,11 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   hit('close_drawer', closeX - 22, y + 11, 44, 44);
   const left = x + 23,
     width = w - 46;
-  if (__GM_ENABLED__ && gm && tab === 'gm') {
+  if (tab === 'ambience') {
+    roomPicker(p, hit, left, y, width, st);
+    primary(p, left, y + h - 65, width, 43, '返回设置');
+    hit('drawer_tab', left, y + h - 65, width, 43, 'settings');
+  } else if (__GM_ENABLED__ && gm && tab === 'gm') {
     const gap = 10, half = (width - gap) / 2;
     const action = (id: string, label: string, px: number, dy: number, bw: number, on = false, payload?: number) => {
       p.choice(px, y + dy, bw, 42, label, on);
@@ -797,19 +802,8 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
       toggle(c, left + width - 46, mid, i ? motion?.vibration ?? Number(st.vibration) : motion?.sound ?? Number(st.effects ?? !st.muted));
       hit(i ? 'btn_vibe' : 'btn_effects', left, mid - row / 2, width, row);
     }
-    // Keep all three choices directly reachable, including on a narrow phone.
-    const scene = st.scene ?? (st.muted ? 'off' : 'rain');
-    const soundW = Math.min(76, width * 0.29);
-    p.text('环境音', left + soundW * 0.48, y + 182, 17, ivory, soundW - 5);
-    const stride = (width - soundW) / 3;
-    for (const [i, id] of (['off', 'rain', 'fire'] as const).entries()) {
-      const bx = left + soundW + i * stride, selected = scene === id;
-      button(c, bx + 2, y + 163, stride - 4, 37, selected ? 'jade' : 'ivory');
-      const label = id === 'off' ? '关' : id === 'rain' ? '雨声' : '炉火';
-      p.text((selected ? '✓' : '') + label, bx + stride / 2, y + 182, 16,
-        selected ? '#fff4be' : ink, stride - 12);
-      hit('btn_scene', bx, y + 159, stride, 46, id);
-    }
+    roomSelector(p, left, y + 161, width, st.scene ?? (st.muted ? 'off' : 'rain'));
+    hit('drawer_tab', left, y + 157, width, 50, 'ambience');
     const mainY = y + h - (st.showTitle ? 78 : 143);
     const half = (width - 12) / 2;
     const stamp = nextStamp(st.journal);

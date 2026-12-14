@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sceneIds } from '../src/audio/scenes';
 import { Ambience, type AmbienceScene } from '../src/audio/ambience';
 
 afterEach(() => { vi.useRealTimers(); });
@@ -30,7 +31,7 @@ function setup(scene: AmbienceScene = 'rain') {
 }
 
 describe('Ambient loops', () => {
-  it.each(['rain', 'fire'] as const)('keeps %s stereo, seamless, quiet and below 3 MiB', scene => {
+  it.each(sceneIds)('keeps %s stereo, seamless, quiet and below 3 MiB', scene => {
     const { sound, sources } = setup(scene);
     sound.setActive(true);
     vi.runAllTimers();

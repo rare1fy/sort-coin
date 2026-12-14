@@ -1,5 +1,6 @@
 // Dry close-mic transients, recorded tails and an independently controllable room.
-import { Ambience, type AmbienceScene, whenAudioIdle } from './ambience';
+import { Ambience, crossfade, whenAudioIdle } from './ambience';
+import { isRoom, isScene, isVolume, type AmbienceScene, type Scene, type RoomStatus, type RoomVolume } from './scenes';
 import { makeFoley, type FoleyKind } from './foley';
 import { SFX_BASE64 } from '../assets/sfxData';
 import { G } from '../platform/index';
@@ -13,7 +14,7 @@ function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-export type Scene = AmbienceScene | 'off';
+export type { Scene } from './scenes';
 export type TouchKind = 'drop' | 'coin' | 'rim' | 'rub' | 'settle' | 'lid' | 'wood' | 'felt';
 const contacts: Record<TouchKind, [FoleyKind, number, number, number, string]> = {
   drop: ['edge', 0.008, 0.68, 1.04, 'coin_land'],
@@ -29,6 +30,8 @@ export interface SoundPreferences {
   muted: boolean;
   effects?: boolean;
   scene?: Scene;
+  roomVolume?: RoomVolume;
+  lastScene?: AmbienceScene;
 }
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
@@ -76,6 +79,16 @@ export class MintAudio {
   private readonly rooms = new Map<AmbienceScene, Ambience>();
   private roomBus: GainNode | null = null;
   private activeRoom: Scene = 'off';
+  private playingRoom?: Ambience;
+  private lastScene: AmbienceScene = 'rain';
+  private level: RoomVolume = 2;
+  private status: RoomStatus = 'ready';
+  get roomStatus(): RoomStatus {
+    if (this.unlocked && this.visible && !this.interrupted && this.scene !== 'off' && !this.ctx) return 'unavailable';
+    return this.status;
+  }
+  get roomVolume() { return this.level; }
+  private get roomGain() { return this.level === 1 ? 0.39 : this.level === 3 ? 1.17 : 0.76; }
   private effectsOn = true;
   private selectedRoom: Scene = 'rain';
   private unlocked = false;
@@ -111,13 +124,16 @@ export class MintAudio {
   get effects() { return !this._muted && this.effectsOn; }
   get scene(): Scene { return this._muted ? 'off' : this.selectedRoom; }
   get preferences() {
-    return { muted: this._muted, effects: this.effectsOn, scene: this.selectedRoom };
+    return { muted: this._muted, effects: this.effectsOn, scene: this.selectedRoom,
+      roomVolume: this.level, lastScene: this.lastScene };
   }
 
   restore(p: SoundPreferences) {
     this._muted = p.muted === true;
     this.effectsOn = p.effects !== false;
-    this.selectedRoom = p.scene === 'off' || p.scene === 'fire' ? p.scene : 'rain';
+    this.selectedRoom = isScene(p.scene) ? p.scene : 'rain';
+    this.lastScene = this.selectedRoom !== 'off' ? this.selectedRoom : isRoom(p.lastScene) ? p.lastScene : 'rain';
+    this.setRoomLevel(isVolume(p.roomVolume) ? p.roomVolume : 2);
     if (!this.effectsOn && this.selectedRoom === 'off') {
       this.effectsOn = true;
       this._muted = true;
@@ -129,11 +145,28 @@ export class MintAudio {
   // settings while muted should never unexpectedly start the other one.
   toggleEffects() {
     if (this.effects && this.scene === 'off') this.muted = true;
-    else this.restore({ muted: false, effects: !this.effects, scene: this.scene });
+    else this.restore({ ...this.preferences, muted: false, effects: !this.effects, scene: this.scene });
   }
   chooseScene(scene: Scene) {
     if (scene === 'off' && !this.effects) this.muted = true;
-    else this.restore({ muted: false, effects: this.effects, scene });
+    else this.restore({ ...this.preferences, muted: false, effects: this.effects, scene });
+  }
+
+  chooseVolume(level: RoomVolume) {
+    this.setRoomLevel(level);
+    if (this.scene === 'off') this.chooseScene(this.lastScene);
+  }
+
+  private setRoomLevel(level: RoomVolume) {
+    if (this.level === level) return;
+    this.level = level;
+    const g = this.roomBus?.gain;
+    if (!g || !this.ctx) return;
+    try {
+      const now = this.ctx.currentTime;
+      g.cancelScheduledValues(now);
+      g.setTargetAtTime(this.roomGain, now, 0.045);
+    } catch { g.value = this.roomGain; }
   }
 
   setVisible(visible: boolean): void {
@@ -163,26 +196,47 @@ export class MintAudio {
     // same frame. Loops already playing never pause during a camera move.
     const deferRoom = this.transitioning || (!!this.cancelWarm && this.warmIndex < 3);
     if (next !== 'off') this.rooms.get(next)?.setPreparingPaused(deferRoom);
-    if (next === this.activeRoom) return;
+    if (next === this.activeRoom && this.status !== 'unavailable') return;
+    // Abandon a half-built preview immediately. Let the audible one play
+    // until its replacement actually starts, including on a slow host.
+    for (const room of this.rooms.values()) {
+      if (room !== this.playingRoom || next === 'off') room.setActive(false);
+    }
+    this.activeRoom = next;
+    if (next === 'off' || !ctx) {
+      this.playingRoom = undefined;
+      this.status = 'ready';
+      return;
+    }
+    const ready = (ok: boolean) => {
+      if (next !== this.activeRoom) return;
+      const current = ok ? this.rooms.get(next) : undefined;
+      if (this.playingRoom !== current) this.playingRoom?.setActive(false, crossfade);
+      this.playingRoom = current;
+      this.status = current ? 'ready' : 'unavailable';
+      if (!ok) this.rooms.delete(next);
+    };
     try {
-      if (this.activeRoom !== 'off') this.rooms.get(this.activeRoom)?.setActive(false);
-      this.activeRoom = 'off';
-      if (!ctx || next === 'off' || !ctx.createBuffer) return;
+      if (!ctx.createBuffer) return ready(false);
       if (!this.roomBus) {
-        const bus = ctx.createGain();
-        bus.gain.value = 0.76;
-        bus.connect(ctx.destination);
-        this.roomBus = bus;
+        this.roomBus = ctx.createGain();
+        this.roomBus.gain.value = this.roomGain;
+        this.roomBus.connect(ctx.destination);
       }
       let room = this.rooms.get(next);
       if (!room) {
-        room = new Ambience(ctx, this.roomBus, next);
-        room.setPreparingPaused(deferRoom);
+        // Keep at most two decoded rooms, about 5.7 MiB total.
+        for (const [id, old] of this.rooms) {
+          if (this.rooms.size < 2) break;
+          if (old !== this.playingRoom) this.rooms.delete(id);
+        }
+        room = new Ambience(ctx, this.roomBus, next, ready);
         this.rooms.set(next, room);
       }
+      this.status = room === this.playingRoom ? 'ready' : 'loading';
+      room.setPreparingPaused(deferRoom);
       room.setActive(true);
-      this.activeRoom = next;
-    } catch { /* Some mini-game hosts can decode MP3s but lack procedural audio. */ }
+    } catch { ready(false); }
   }
 
   private warmNext() {
@@ -207,8 +261,8 @@ export class MintAudio {
     this.lastDuck = now;
     try {
       gain.cancelScheduledValues(now);
-      gain.setTargetAtTime(0.53, now, 0.029);
-      gain.setTargetAtTime(0.76, now + 0.24, 0.27);
+      gain.setTargetAtTime(this.roomGain * 0.7, now, 0.029);
+      gain.setTargetAtTime(this.roomGain, now + 0.24, 0.27);
     } catch { /* Automation is optional. */ }
   }
 

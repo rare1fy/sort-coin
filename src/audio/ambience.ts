@@ -1,10 +1,13 @@
-export type AmbienceScene = 'rain' | 'fire';
+import { landscape } from './landscape';
+import type { AmbienceScene } from './scenes';
+export type { AmbienceScene } from './scenes';
 
 // Two unequal loops keep individual drops / embers independent of the room.
 // At 16 kHz both stereo layers together occupy less than 3 MiB per scene.
 const hz = 16000;
 const roomFrames = 161441, detailFrames = 210083;
-const rise = 0.84, fall = 0.065;
+export const crossfade = 0.35;
+const rise = crossfade, fall = 0.065;
 
 function noise(seed: number) {
   return () => {
@@ -104,7 +107,14 @@ function* detail(ctx: AudioContext, rain: boolean) {
 }
 
 function* compose(ctx: AudioContext, scene: AmbienceScene) {
-  return [yield* room(ctx, scene === 'rain'), yield* detail(ctx, scene === 'rain')];
+  if (scene === 'rain' || scene === 'fire')
+    return [yield* room(ctx, scene === 'rain'), yield* detail(ctx, scene === 'rain')];
+  let seed = 977;
+  for (const ch of scene) seed = Math.imul(seed, 31) + ch.charCodeAt(0);
+  return [
+    yield* landscape(ctx, scene, false, hz, roomFrames, noise(seed)),
+    yield* landscape(ctx, scene, true, hz, detailFrames, noise(seed ^ 0x67129)),
+  ];
 }
 
 type Layers = { gain: GainNode; sources: AudioBufferSourceNode[]; start: number };
@@ -129,7 +139,8 @@ export class Ambience {
   private playing?: Layers;
   private stopAt = 0;
 
-  constructor(private ctx: AudioContext, private output: AudioNode, scene: AmbienceScene = 'rain') {
+  constructor(private ctx: AudioContext, private output: AudioNode, scene: AmbienceScene = 'rain',
+    private onReady?: (ok: boolean) => void) {
     this.build = compose(ctx, scene);
   }
 
@@ -144,7 +155,7 @@ export class Ambience {
     }
   }
 
-  setActive(on: boolean) {
+  setActive(on: boolean, fade = fall) {
     if (on === this.active) return;
     this.active = on;
     if (on) {
@@ -159,7 +170,7 @@ export class Ambience {
     if (!layers) return;
     const now = this.ctx.currentTime;
     const g = layers.gain.gain;
-    const end = now + (this.ctx.state === 'suspended' || now <= layers.start ? 0 : fall);
+    const end = now + (this.ctx.state === 'suspended' || now <= layers.start ? 0 : fade);
     this.stopAt = Math.max(this.stopAt, end);
     try {
       g.cancelScheduledValues(now);
@@ -178,8 +189,10 @@ export class Ambience {
     if (!this.active || this.paused) return;
     try {
       const now = typeof performance !== 'undefined' && performance.now ? () => performance.now() : Date.now;
-      const until = now() + 0.9;
-      for (let i = 0; i < 8; i++) {
+      // Keep a short time budget even on a slow phone. The iteration cap
+      // also bounds work on hosts whose timer has coarse granularity.
+      const until = now() + 2.5;
+      for (let i = 0; i < 96; i++) {
         const result = this.build.next();
         if (result.done) {
           this.play(this.loops = result.value);
@@ -187,8 +200,11 @@ export class Ambience {
         }
         if (now() >= until) break;
       }
-      this.cancelJob = whenAudioIdle(this.prepare);
-    } catch { /* Some mini-game hosts only implement decoded audio. */ }
+      this.cancelJob = whenAudioIdle(this.prepare, 4);
+    } catch {
+      this.setActive(false);
+      this.onReady?.(false);
+    }
   };
 
   private play(buffers: AudioBuffer[]) {
@@ -209,6 +225,11 @@ export class Ambience {
         gain.gain.linearRampToValueAtTime(1, start + rise);
       } catch { gain.gain.value = 1; }
       for (const s of sources) s.start(start);
-    } catch { this.setActive(false); }
+    } catch {
+      this.setActive(false);
+      this.onReady?.(false);
+      return;
+    }
+    this.onReady?.(true);
   }
 }

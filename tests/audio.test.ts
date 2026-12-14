@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sceneIds } from '../src/audio/scenes';
 import { MintAudio } from '../src/audio/sfx';
 import { SFX_BASE64 } from '../src/assets/sfxData';
 
@@ -85,6 +86,28 @@ describe('Sound feedback on mini-game hosts', () => {
     expect([b.muted, b.effects, b.scene]).toEqual([false, false, 'rain']);
   });
 
+  it('persists soundscape and independent volume across muted and legacy saves', () => {
+    for (const scene of sceneIds) {
+      const a = new MintAudio();
+      a.chooseScene(scene);
+      a.chooseVolume(3);
+      a.toggleEffects();
+      a.muted = true;
+      const b = new MintAudio();
+      b.restore(a.preferences);
+      expect(b.scene).toBe('off');
+      b.muted = false;
+      expect([b.scene, b.roomVolume, b.effects]).toEqual([scene, 3, false]);
+      b.toggleEffects();
+      b.chooseScene('off');
+      a.restore(b.preferences);
+      a.chooseVolume(1);
+      expect([a.scene, a.roomVolume, a.effects]).toEqual([scene, 1, true]);
+      a.restore({ muted: false, scene: 'unknown' as never, roomVolume: 7 as never });
+      expect([a.scene, a.roomVolume]).toEqual(['rain', 2]);
+    }
+  });
+
   it('starts only on interaction, loops independently of effects, and handles hide during an interruption', () => {
     vi.useFakeTimers();
     const callbacks: Record<string, () => void> = {};
@@ -133,6 +156,61 @@ describe('Sound feedback on mini-game hosts', () => {
     audio.muted = true;
     expect(playing.size).toBe(0);
     expect(factory).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the current room audible until the last preview is ready and drops stale builds', () => {
+    vi.useFakeTimers();
+    let builds = 0;
+    const sources: Array<{ stop: ReturnType<typeof vi.fn>; start: ReturnType<typeof vi.fn> }> = [];
+    const ctx = {
+      state: 'running', currentTime: 1, destination: {},
+      createGain: () => ({ gain: { value: 1 }, connect() {} }),
+      createBuffer: (n: number, size: number) => {
+        builds++;
+        const data = Array.from({ length: n }, () => new Float32Array(size));
+        return { getChannelData: (c: number) => data[c] };
+      },
+      createBufferSource: () => {
+        const s = { start: vi.fn(), stop: vi.fn(), connect() {} };
+        sources.push(s);
+        return s;
+      },
+    };
+    vi.stubGlobal('wx', { createWebAudioContext: () => ctx });
+    const a = new MintAudio();
+    a.restore({ effects: false, muted: false, scene: 'rain' });
+    a.unlock();
+    vi.runAllTimers();
+    expect(sources).toHaveLength(2);
+    ctx.currentTime = 2;
+    a.chooseScene('sea');
+    vi.advanceTimersByTime(9);
+    a.chooseScene('night');
+    a.chooseScene('shop');
+    a.setTransitioning(true);
+    vi.runAllTimers();
+    expect(a.roomStatus).toBe('loading');
+    expect(sources[0].stop).not.toHaveBeenCalled();
+    expect(sources).toHaveLength(2);
+    a.setTransitioning(false);
+    vi.runAllTimers();
+    expect(a.roomStatus).toBe('ready');
+    expect(sources).toHaveLength(4);
+    expect(sources[0].stop.mock.calls[0][0]).toBeGreaterThan(sources[2].start.mock.calls[0][0]);
+    const n = builds;
+    ctx.currentTime = 3;
+    a.chooseScene('rain');
+    expect(a.roomStatus).toBe('ready');
+    expect(builds).toBe(n);
+    a.chooseScene('train');
+    vi.runAllTimers();
+    a.chooseScene('shop'); // Evicted once rain and train took the two slots.
+    expect(a.roomStatus).toBe('loading');
+    a.chooseScene('off');
+    vi.runAllTimers();
+    expect(sources).toHaveLength(8);
+    expect(sources.every(s => s.stop.mock.calls.length === 1)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('decodes incrementally, supports callbacks and caps pending merge sounds', () => {

@@ -75,7 +75,9 @@ export type VideoStatus = 'off' | 'ready' | 'playing' | 'cancelled' | 'error';
 
 export interface Render2DState {
   effects?: boolean;
-  scene?: import('../audio/sfx').Scene;
+  scene?: import('../audio/scenes').Scene;
+  roomVolume?: import('../audio/scenes').RoomVolume;
+  roomStatus?: import('../audio/scenes').RoomStatus;
   snap: EngineSnapshot;
   muted: boolean;
   showTitle: boolean;
@@ -2099,6 +2101,7 @@ export class TableView {
         Math.ceil(this.goalPop * 8),
         st.showTitle,
         st.muted, st.effects, st.scene,
+        st.drawerOpen && st.drawerTab === 'ambience' ? st.roomStatus : '', st.roomVolume,
         st.vibration,
         this.loadedCount,
         st.drawerOpen,
