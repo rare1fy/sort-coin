@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "vite build",
+    "build:github": "vite build --mode github-gm",
     "wx": "node tools/build-wx.mjs",
     "check": "npm run typecheck && npm test && npm run build"
   },

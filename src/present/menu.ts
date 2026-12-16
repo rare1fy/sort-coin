@@ -125,7 +125,7 @@ export function drawLobby(p: Paint, L: LayoutMetrics, st: Render2DState, after: 
   const size = Math.min(W * 0.145, room * (showTip ? 0.49 : 0.66));
   wordmark(p, cx, after + room * (showTip ? 0.36 : 0.465), size);
   const goal = st.snap.goals[0];
-  const tip = (!st.gm?.active && st.saveNotice) || (goal && st.snap.playerLevel > 1
+  const tip = ((!__GM_ENABLED__ || !st.gm?.active) && st.saveNotice) || (goal && st.snap.playerLevel > 1
     ? '本关还需  ' + goal.remaining + ' 枚 ' + goal.coinTier + ' 号币'
     : '集齐 10 枚同色硬币，合成升级');
   if (showTip) p.text(tip, cx, after + room * 0.81, Math.min(16, W * 0.04, room * 0.19), ivory, W * 0.88);
@@ -163,7 +163,7 @@ export function drawLobby(p: Paint, L: LayoutMetrics, st: Render2DState, after: 
   p.text(progress, 0, 0, h * 0.31, '#ffdc7f', w * 0.243);
   c.restore();
   if (on) p.hit('open_drawer_cal', x, y, w, h);
-  if (GM) {
+  if (__GM_ENABLED__ && GM) {
     p.choice(x + w + 12, y, other, h, '调试选关', true);
     if (on) p.hit('open_drawer_camp', x + w + 12, y, other, h);
   } else {
@@ -469,7 +469,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     journal = tab === 'journal',
     slot = tab === 'slot';
   const c = p.c;
-  const height = tab === 'ambience' ? 498 : tab === 'gm' ? (gm?.active ? 526 : 490) : help ? 464 : calendar ? 470 : debug ? 456 : retry ? 274 : day ? 358 :
+  const height = tab === 'ambience' ? 498 : __GM_ENABLED__ && tab === 'gm' ? (gm?.active ? 526 : 490) : help ? 464 : calendar ? 470 : debug ? 456 : retry ? 274 : day ? 358 :
     journal ? 450 : slot ? 302 : (st.showTitle ? 388 : 452) + (gm ? 52 : 0);
   const bounds = menuBounds(L, height);
   const { x, w } = bounds;

@@ -245,7 +245,7 @@ export class EnamelHud {
     action(right, 'btn_mute');
     if (!menu) action(right - s * 1.21, 'btn_hint');
     const cal = !menu && st.snap.mode === GameMode.CalendarSingle;
-    const t = (st.gm?.active ? '试玩 ' : '') + (cal ? '日历 ' + st.snap.calendarIndex : '第' + st.snap.playerLevel + '关');
+    const t = (__GM_ENABLED__ && st.gm?.active ? '试玩 ' : '') + (cal ? '日历 ' + st.snap.calendarIndex : '第' + st.snap.playerLevel + '关');
     const span = s * (t.length <= 3 ? 3.13 : 3.56);
     const cx = menu ? Math.max(W / 2, star + w + span / 2 + s * 0.14) : W * 0.54;
     if (__GM_ENABLED__ && st.gm?.active && interactive) this.hit('gm_badge', cx - span / 2, y - 21, span, 42);

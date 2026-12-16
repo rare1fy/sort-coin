@@ -30,7 +30,7 @@ await esbuild.build({
   format: 'iife',
   target: ['es2015'],
   define: {
-    __GM_ENABLED__: JSON.stringify(process.env.GAME_GM !== '0'),
+    __GM_ENABLED__: 'false',
     __DEV__: 'false',
     __BUILD__: JSON.stringify(new Date().toISOString().slice(0, 16)),
     __REWARDED_AD_UNITS__: JSON.stringify({

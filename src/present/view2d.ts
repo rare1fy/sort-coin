@@ -435,9 +435,11 @@ export class TableView {
     return true;
   }
 
-  get rendererKind() {
-    return this.table ? 'enamel' : 'canvas';
-  }
+  declare readonly preview?: {
+    renderer: 'enamel' | 'canvas';
+    goals: Array<{ coinTier: number; remaining: number }> | null;
+    setGoals(goals: Array<{ coinTier: number; remaining: number }> | null): void;
+  };
   private readonly ctx: CanvasRenderingContext2D;
   private readonly sprites: Partial<Record<Casino2DSpriteKey, HTMLImageElement>> = {};
   private loadedCount = 0;
@@ -797,6 +799,16 @@ export class TableView {
 
   constructor(canvas: HTMLCanvasElement) {
     this.table = EnamelTable.create(canvas, FONT);
+    if (__GM_ENABLED__) {
+      this.preview = {
+        renderer: this.table ? 'enamel' : 'canvas',
+        goals: null,
+        setGoals: (goals) => {
+          this.preview!.goals = goals;
+          this.revision++;
+        },
+      };
+    }
     const ctx = this.table?.ctx ?? canvas.getContext('2d');
     if (!ctx) throw new Error('2D canvas context unavailable');
     this.ctx = ctx;
@@ -896,28 +908,10 @@ export class TableView {
     this.firstMoveGuide = pair ? 2.8 : 0;
   }
 
-  // Optional QA override to stress-test horizontal 9-slice Header Group with arbitrary wide goals
-  private qaGoalsOverride: Array<{ coinTier: number; remaining: number }> | null = null;
-
-  setQaGoalsOverride(goals: Array<{ coinTier: number; remaining: number }> | null): void {
-    this.qaGoalsOverride = goals;
-    this.revision++;
-  }
-
-  /** Advance internal choreography timers cleanly for deterministic QA capture of mid-wave merge frames */
-  stepForQa(
-    dt: number,
-    st?: { showTitle: boolean; drawerOpen: boolean; modalOpen: boolean; snap: EngineSnapshot },
-  ): void {
-    const steps = Math.max(1, Math.ceil(dt / 0.016));
-    const h = dt / steps;
-    for (let i = 0; i < steps; i++) this.update(h, st);
-  }
-
   setDealHeld(held: boolean, instant = false): void {
     this.idleUpdate = false;
     this.dealHeld = held;
-    if (instant) {
+    if (__GM_ENABLED__ && instant) {
       this.idleFrame = '';
       this.dealPressPos = held ? 0.96 : 0;
       this.dealPressVel = 0;
@@ -2117,9 +2111,7 @@ export class TableView {
         st.saveNotice,
         star,
         st.star?.starUid,
-        st.gm?.active,
-        st.gm?.calendar,
-        st.gm?.level,
+        ...(__GM_ENABLED__ ? [st.gm?.active, st.gm?.calendar, st.gm?.level] : []),
         s.calendarStatus,
         s.isNoMoreMoves,
         st.videoStatus,
@@ -2240,7 +2232,7 @@ export class TableView {
             this.table,
             L,
             this.previousDial ? { ...st, snap: this.previousDial } : st,
-            this.qaGoalsOverride,
+            __GM_ENABLED__ ? this.preview?.goals ?? null : null,
             this.displayGold,
             this.goldPop,
             this.goalPop,
@@ -3553,7 +3545,8 @@ export class TableView {
     const ribY = Math.max(minRibY, idealRibY);
 
     // 1. Measure dynamic Goal Plaque content (all active goals in campaign, or timer/moves in calendar)
-    const goals = isCal ? [] : (this.qaGoalsOverride ?? snap.goals.slice(0, 1));
+    const override = __GM_ENABLED__ ? this.preview?.goals : null;
+    const goals = isCal ? [] : (override ?? snap.goals.slice(0, 1));
     const coinD = 20;
     const goalFontSz = 13.5;
     const itemGap = 11;
@@ -3584,7 +3577,7 @@ export class TableView {
       for (let i = 0; i < goals.length; i++) {
         const g = goals[i];
         const rem = Math.max(0, g.remaining);
-        const goal = this.qaGoalsOverride ? null : snap.goals[i];
+        const goal = override ? null : snap.goals[i];
         const txt = goal ? ` ${goal.currentCount}/${goal.targetCount}` : rem === 0 ? '✓' : `×${rem}`;
         const tw = ctx.measureText(txt).width;
         const itemW = coinD + 3 + tw;

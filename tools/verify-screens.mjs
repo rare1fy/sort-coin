@@ -1,38 +1,29 @@
 // Automated 7-Screen Real-GPU WebGL Visual & Gameplay QA for 《码了个币》
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { build } from 'vite';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
-const distDir = path.join(root, 'dist');
-const distHtml = path.join(distDir, 'index.html');
-const outDir = path.join(root, 'out', 'qa');
-fs.mkdirSync(outDir, { recursive: true });
+const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-sort-qa-'));
 
-const htmlBytes = fs.readFileSync(distHtml);
+// Never write the instrumented QA page to the public build directory.
+const { output } = await build({
+  root,
+  define: { __GM_ENABLED__: 'true' },
+  build: { write: false },
+});
+const htmlBytes = output.find(file => file.fileName === 'index.html')?.source;
+if (!htmlBytes) throw new Error('missing standalone QA page');
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
   if (urlPath === '/' || urlPath === '/index.html') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(htmlBytes);
-    return;
-  }
-  const filePath = path.join(distDir, urlPath.replace(/^\/+/, ''));
-  if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
-    const ext = path.extname(filePath).toLowerCase();
-    const mime =
-      ext === '.woff2'
-        ? 'font/woff2'
-        : ext === '.css'
-          ? 'text/css'
-          : ext === '.js'
-            ? 'application/javascript'
-            : 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': mime });
-    res.end(fs.readFileSync(filePath));
     return;
   }
   res.writeHead(404);
@@ -41,7 +32,7 @@ const server = http.createServer((req, res) => {
 
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
-const url = `http://127.0.0.1:${port}/`;
+const url = `http://127.0.0.1:${port}/?gm=1`;
 
 const actions = [
   { waitFor: 'Boolean(window.__POCKET_SORT_QA__ && window.__POCKET_SORT_QA__.isReady())', ms: 15000 },

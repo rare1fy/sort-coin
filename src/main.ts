@@ -63,7 +63,7 @@ function bootstrap(): void {
   let journal = readJournal(saved?.journal, engine.lastOpenedTier, engine.completedCalendars);
 
   // URL parameter overrides (?play=1, ?mode=calendar&cal=10, ?campaign=full&stage=44)
-  if (HAS_DOM && typeof location !== 'undefined') {
+  if (__GM_ENABLED__ && HAS_DOM && typeof location !== 'undefined') {
     const qs = new URLSearchParams(location.search);
     if (qs.get('play') === '1') showTitle = false;
     const modeParam = qs.get('mode');
@@ -71,12 +71,12 @@ function bootstrap(): void {
     const campParam = qs.get('campaign');
     const stageParam = qs.get('stage');
 
-    if (__GM_ENABLED__ && (modeParam === 'calendar' || calParam !== null)) {
+    if (modeParam === 'calendar' || calParam !== null) {
       preview = true;
       const idx = Math.max(1, Math.min(CALENDAR_LEVELS.length, parseInt(calParam || '1', 10) || 1));
       engine.startCalendarLevel(idx);
       showTitle = false;
-    } else if (__GM_ENABLED__ && (campParam || stageParam !== null)) {
+    } else if (campParam || stageParam !== null) {
       preview = true;
       const cid = knownCampaign(campParam) ? campParam : engine.campaignId;
       const stg = Math.min(1_000_000, Math.max(0, parseInt(stageParam || '0', 10) || 0));
@@ -87,7 +87,7 @@ function bootstrap(): void {
 
   const persist = () => {
     // Preview links, QA board jumps and GM sessions never replace the player's save.
-    if (preview || gm?.active) return;
+    if (__GM_ENABLED__ && (preview || gm?.active)) return;
     const data: StoredSave = {
       ...audio.preferences,
       vibration: VIBE.on,
@@ -426,7 +426,7 @@ function bootstrap(): void {
     lastTool = BoosterType.None;
     activeHint = null;
     view.setHintSlots(null);
-    view.setQaGoalsOverride(null);
+    view.preview?.setGoals(null);
     journalReceipt = '';
     idleTime = 0;
     controls = makeControls();
@@ -488,6 +488,41 @@ function bootstrap(): void {
       }
       return;
     }
+    if (__GM_ENABLED__ && GM) {
+      switch (hit.id) {
+        case 'title_demo_lategame':
+          showTitle = false;
+          drawerOpen = false;
+          engine.startMainCampaign('full', 151);
+          engine.deal();
+          syncAll();
+          showToast('高阶机关体验!', 'Stage 152 · 帘幕 / 隐藏币 / 冰封已开启', '#ffe278', 2.2);
+          return;
+        case 'open_drawer_camp':
+          drawerOpen = true;
+          drawerTab = 'campaign';
+          return;
+        case 'pick_campaign':
+          drawerOpen = false;
+          showTitle = false;
+          engine.startMainCampaign(hit.payload, 0);
+          syncAll();
+          showToast('已切换进度表', '当前开始第 1 关', '#ffe278', 1.6);
+          return;
+        case 'jump_stage':
+          drawerOpen = false;
+          showTitle = false;
+          engine.startMainCampaign(engine.campaignId, hit.payload);
+          syncAll();
+          showToast(
+            `Stage ${hit.payload + 1}`,
+            `第 ${engine.playerLevel} 关 · T${engine.firstOpenedTier}~T${engine.lastOpenedTier}`,
+            '#ffe278',
+            1.8,
+          );
+          return;
+      }
+    }
     switch (hit.id) {
       case 'title_start_main':
         if (!showTitle) return;
@@ -501,15 +536,6 @@ function bootstrap(): void {
         return;
       case 'title_start_calendar':
         enterDay(engine.calendarIndex || 1);
-        return;
-      case 'title_demo_lategame':
-        if (!GM) return;
-        showTitle = false;
-        drawerOpen = false;
-        engine.startMainCampaign('full', 151);
-        engine.deal();
-        syncAll();
-        showToast('高阶机关体验!', 'Stage 152 · 帘幕 / 隐藏币 / 冰封已开启', '#ffe278', 2.2);
         return;
       case 'go_lobby':
         drawerOpen = false;
@@ -557,11 +583,6 @@ function bootstrap(): void {
         }
         return;
       }
-      case 'open_drawer_camp':
-        if (!GM) return;
-        drawerOpen = true;
-        drawerTab = 'campaign';
-        return;
       case 'open_drawer_cal': {
         if (engine.mode === GameMode.CalendarSingle) persist();
         const latest = showTitle && Array.from(engine.pausedDays.keys()).pop();
@@ -583,27 +604,6 @@ function bootstrap(): void {
         return;
       case 'back_calendar':
         drawerTab = 'calendar';
-        return;
-      case 'pick_campaign':
-        if (!GM) return;
-        drawerOpen = false;
-        showTitle = false;
-        engine.startMainCampaign(hit.payload, 0);
-        syncAll();
-        showToast('已切换进度表', '当前开始第 1 关', '#ffe278', 1.6);
-        return;
-      case 'jump_stage':
-        if (!GM) return;
-        drawerOpen = false;
-        showTitle = false;
-        engine.startMainCampaign(engine.campaignId, hit.payload);
-        syncAll();
-        showToast(
-          `Stage ${hit.payload + 1}`,
-          `第 ${engine.playerLevel} 关 · T${engine.firstOpenedTier}~T${engine.lastOpenedTier}`,
-          '#ffe278',
-          1.8,
-        );
         return;
       case 'pick_calendar':
         openDay(hit.payload);
@@ -838,7 +838,7 @@ function bootstrap(): void {
   };
   if (__GM_ENABLED__) G.__POCKET_SORT_QA__ = {
     isReady: () => view.isReady(),
-    renderer: view.rendererKind,
+    renderer: view.preview?.renderer,
     getState: () => ({
       showTitle,
       drawerOpen,
@@ -918,7 +918,7 @@ function bootstrap(): void {
       showToast(text, subText);
     },
     setQaGoalsOverride: (goals: Array<{ coinTier: number; remaining: number }> | null) => {
-      view.setQaGoalsOverride(goals);
+      view.preview?.setGoals(goals);
     },
   };
 
@@ -1053,8 +1053,8 @@ function bootstrap(): void {
       completedCalendars: engine.completedCalendars,
       pausedDays: engine.pausedDays,
       journal, journalPage, journalReceipt, day, dayResult, slotOffer,
-      gm,
-      saveNotice: preview || gm?.active ? '试玩模式 · 本次进度不保存' : saveSlot.notice,
+      ...(__GM_ENABLED__ && { gm }),
+      saveNotice: __GM_ENABLED__ && (preview || gm?.active) ? '试玩模式 · 本次进度不保存' : saveSlot.notice,
       activeHint,
       purchase,
       toast,

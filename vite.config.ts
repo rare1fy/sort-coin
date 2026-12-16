@@ -12,7 +12,7 @@ const stamp = () => {
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`;
 };
 
-export default defineConfig(({ command }) => ({
+export default defineConfig(({ command, mode }) => ({
   base: './',
   root: ROOT,
   cacheDir: path.resolve(ROOT, '.vite'),
@@ -21,7 +21,7 @@ export default defineConfig(({ command }) => ({
     dedupe: ['three'],
   },
   define: {
-    __GM_ENABLED__: JSON.stringify(process.env.GAME_GM !== '0'),
+    __GM_ENABLED__: JSON.stringify(mode === 'github-gm' || (command === 'serve' && process.env.GAME_GM !== '0')),
     __DEV__: JSON.stringify(command === 'serve'),
     __BUILD__: JSON.stringify(stamp()),
   },
@@ -36,7 +36,7 @@ export default defineConfig(({ command }) => ({
   },
   plugins: command === 'build' ? [viteSingleFile()] : [],
   build: {
-    outDir: 'dist',
+    outDir: mode === 'github-gm' ? 'dist-github' : 'dist',
     emptyOutDir: true,
     target: 'es2020',
     assetsInlineLimit: 100_000_000,
