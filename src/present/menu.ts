@@ -1,3 +1,5 @@
+import { PROMO_SECONDS } from '../core/playOffer';
+import { STAMINA_MAX } from '../core/stamina';
 import { roomPicker, roomSelector } from './roomPicker';
 import { CALENDAR_LEVELS } from '../core/data/calendarLevels';
 import { CAMPAIGNS } from '../core/data/stagesData';
@@ -12,7 +14,7 @@ import { button, cabinet, crest, stud, trimHeld } from './enamel/trim';
 import { menuBounds } from './enamel/layout';
 import type { LayoutMetrics, Render2DState } from './view2d';
 
-export type DrawerTab = 'settings' | 'ambience' | 'gm' | 'calendar' | 'day' | 'campaign' | 'retry' | 'help' | 'tools' | 'obstacles' | 'journal' | 'slot';
+export type DrawerTab = 'energy' | 'settings' | 'ambience' | 'gm' | 'calendar' | 'day' | 'campaign' | 'retry' | 'help' | 'tools' | 'obstacles' | 'journal' | 'slot';
 export const GM =
   __GM_ENABLED__ && HAS_DOM && typeof location !== 'undefined' && new URLSearchParams(location.search).get('gm') === '1';
 export const calendarsPerPage = 20;
@@ -24,7 +26,7 @@ type Context = CanvasRenderingContext2D;
 type MenuState = Pick<
   Render2DState,
   'showTitle' | 'drawerOpen' | 'calendarPage' | 'completedCalendars' | 'pausedDays' | 'muted' | 'effects' | 'scene' | 'roomVolume' | 'roomStatus' | 'vibration'
-  | 'gm' | 'journal' | 'journalPage' | 'journalReceipt' | 'day' | 'slotOffer' | 'saveNotice'
+  | 'energy' | 'offer' | 'gm' | 'journal' | 'journalPage' | 'journalReceipt' | 'day' | 'slotOffer' | 'saveNotice'
 > & { snap: EngineSnapshot };
 
 function dot(c: Context, x: number, y: number, r: number, fill: string | CanvasGradient) {
@@ -469,7 +471,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     journal = tab === 'journal',
     slot = tab === 'slot';
   const c = p.c;
-  const height = tab === 'ambience' ? 498 : __GM_ENABLED__ && tab === 'gm' ? (gm?.active ? 526 : 490) : help ? 464 : calendar ? 470 : debug ? 456 : retry ? 274 : day ? 358 :
+  const height = tab === 'energy' ? 346 : tab === 'ambience' ? 498 : __GM_ENABLED__ && tab === 'gm' ? (gm?.active ? 526 : 490) : help ? 464 : calendar ? 470 : debug ? 456 : retry ? 274 : day ? 358 :
     journal ? 450 : slot ? 302 : (st.showTitle ? 388 : 452) + (gm ? 52 : 0);
   const bounds = menuBounds(L, height);
   const { x, w } = bounds;
@@ -493,7 +495,8 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   c.translate(-cx, -cy);
   hit('drawer_noop', x, y, w, h);
   cabinet(c, x, y, w, h, true);
-  const title = tab === 'ambience' ? '环境音' : __GM_ENABLED__ && tab === 'gm' ? 'GM 验收' : day ? '日历 ' + st.day : journal ? '藏币册' : slot ? '提前开槽' : help
+  const title = tab === 'energy' ? (st.offer?.phase === 'promo' ? '游戏推荐' : '体力用完了')
+    : tab === 'ambience' ? '环境音' : __GM_ENABLED__ && tab === 'gm' ? 'GM 验收' : day ? '日历 ' + st.day : journal ? '藏币册' : slot ? '提前开槽' : help
     ? '玩法说明'
     : calendar
       ? '日历挑战'
@@ -523,7 +526,43 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   hit('close_drawer', closeX - 22, y + 11, 44, 44);
   const left = x + 23,
     width = w - 46;
-  if (tab === 'ambience') {
+  if (tab === 'energy') {
+    const phase = st.offer?.phase;
+    const configured = st.offer?.configured;
+    if (phase === 'promo') {
+      const seconds = st.offer?.elapsed ?? 0;
+      const fraction = seconds / PROMO_SECONDS;
+      for (const i of [-1, 0, 1]) {
+        const bob = Math.sin(i + 4 * seconds);
+        medal(p, cx + i * 56, y + 107 + 4 * bob, i ? 16 : 23, i + 3, true);
+        p.sparkle(cx + i * 55 + 21, y + 88, 5 + 2 * bob);
+      }
+      p.text('海豹硬币屋', cx, y + 161, 24, ivory, width);
+      p.text('和小海豹一起，整理海边的彩色硬币', cx, y + 193, 16, gold, width);
+      c.lineCap = 'round';
+      for (const n of [1, fraction]) {
+        c.strokeStyle = n === 1 ? '#002b2c' : '#81ebae';
+        c.lineWidth = n === 1 ? 12 : 8;
+        c.beginPath();
+        c.moveTo(left + 15, y + 226);
+        c.lineTo(left + 15 + (width - 30) * n, y + 226);
+        c.stroke();
+      }
+      p.text('还剩 ' + Math.ceil(PROMO_SECONDS - seconds) + ' 秒', cx, y + 252, 14, ivory, width);
+    } else {
+      p.text('每天零点恢复 3 点体力', cx, y + 100, 20, ivory, width);
+      p.text(configured ? '看完一段广告即可继续本次操作' : '看完 6 秒游戏推荐即可继续本次操作', cx, y + 137, 15, gold, width);
+      if (phase === 'error' || phase === 'cancelled')
+        p.text(phase === 'error' ? '广告暂时无法播放' : '广告未播完，请重试', cx, y + 171, 14, '#ffb59a', width);
+      const watching = phase === 'video';
+      primary(p, left, y + 200, width, 50, watching ? '广告加载中' : configured ? '看广告继续' : '观看游戏推荐');
+      if (!watching) hit('watch', left, y + 200, width, 50);
+    }
+    if (phase !== 'video') {
+      p.choice(left, y + 276, width, 44, '取消', false);
+      hit('close_drawer', left, y + 276, width, 44);
+    }
+  } else if (tab === 'ambience') {
     roomPicker(p, hit, left, y, width, st);
     primary(p, left, y + h - 65, width, 43, '返回设置');
     hit('drawer_tab', left, y + h - 65, width, 43, 'settings');
@@ -623,11 +662,13 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     p.text((timed ? '限时  ' : '限步  ') + limit + '    ·    收齐 ' + sets + ' 组', cx, y + 88, 20, ivory, width);
     p.text('同色凑满 10 枚收走，清空全部硬币', cx, y + 120, 15, ivory, width);
     p.text(run ? '上次剩余 ' + leftInRun + (run.revived ? ' · 已续关' : '') :
-      timed ? '开始操作后计时，每局可免费续关一次' : '移动一次算一步，每局可免费续关一次', cx, y + 150, 15, gold, width);
+      timed ? '开始操作后计时，每局可续关一次' : '移动一次算一步，每局可续关一次', cx, y + 150, 15, gold, width);
     p.text(!done ? '首次通关奖励  +' + CALENDAR_GOLD + ' 金币' :
       best !== undefined ? '个人最佳   剩余 ' + remainingLabel(st.day, best) : '已通关 · 不续关可留下个人纪录',
       cx, y + 193, 17, '#aaffcf', width);
-    primary(p, left, y + 224, width, 50, run ? '继续挑战' : done ? '再玩一次' : '开始挑战');
+    const sameDay = st.snap.mode === GameMode.CalendarSingle && st.day === st.snap.calendarIndex && st.snap.calendarStatus === 'playing';
+    const price = '体力 -1  (' + (st.energy ?? STAMINA_MAX) + '/' + STAMINA_MAX + ')';
+    primary(p, left, y + 224, width, 50, sameDay ? '继续挑战' : (done ? '再玩一次' : '开始挑战') + ' · ' + price);
     hit('enter_day', left, y + 224, width, 50, st.day);
     p.choice(left, y + 286, width, 44, '返回日历', false);
     hit('back_calendar', left, y + 286, width, 44);
@@ -781,7 +822,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     const daily = st.snap.mode === GameMode.CalendarSingle;
     p.text(daily ? '重新挑战本关？' : '回到最近的检查点？', cx, y + 91, 20, ivory, width);
     p.text(daily ? '当前挑战进度将清空' : '当前盘面将重置，连胜中断', cx, y + 121, 15, gold, width);
-    primary(p, left, y + 153, width, 46, '确认重开');
+    primary(p, left, y + 153, width, 46, '确认重开' + ' · ' + '体力 -1  (' + (st.energy ?? STAMINA_MAX) + '/' + STAMINA_MAX + ')');
     hit('btn_restart', left, y + 153, width, 46);
     p.choice(left, y + 210, width, 42, '取消', false);
     hit('drawer_tab', left, y + 210, width, 42, 'settings');
@@ -815,8 +856,8 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     const prize = getCurrentWinStreakReward(streak);
     const name = prize.type === WinStreakRewardType.RainbowCoin ? '星星币' :
       prize.type === WinStreakRewardType.HighTierCoin ? '高阶币' : '连胜奖励';
-    const info = st.showTitle ? '进度自动保存在本机' : st.snap.mode === GameMode.CalendarSingle ?
-      '可以随时回到日历继续挑战' : '发币前再合成 ' + (prize.merges - streak.mergesCount) + ' 次可获' + name;
+    const info = st.showTitle ? '开局消耗 1 体力，每天零点恢复 3 点' : st.snap.mode === GameMode.CalendarSingle ?
+      '退出本局将按挑战失败处理' : '发币前再合成 ' + (prize.merges - streak.mergesCount) + ' 次可获' + name;
     if (__GM_ENABLED__ && gm) {
       p.choice(left, y + 270, width, 42, gm.active ? 'GM 验收 · 试玩中' : 'GM 验收', gm.active);
       hit('gm_open', left, y + 270, width, 42);

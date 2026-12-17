@@ -23,7 +23,9 @@ import { Preview, type Profile } from './preview';
 import { CELEBRATION_SECONDS, CELEBRATION_EXIT, type Celebration } from './present/celebration';
 import { starCoach, type StarCue } from './present/starCoach';
 import { G, HAS_DOM, initPlatform, VIBE } from './platform/index';
-import { createRewardedVideo } from './platform/rewarded';
+import { createRewardedVideo, hasRewardedProvider } from './platform/rewarded';
+import { type Stamina, stamina, spendStamina } from './core/stamina';
+import { PlayOffer } from './core/playOffer';
 import { toolNames } from './present/enamel/rack';
 import { calendarsPerPage, GM, type DrawerTab } from './present/menu';
 import { TableView, type HitRegion2D, type ToastBanner, type VideoStatus } from './present/view2d';
@@ -34,6 +36,8 @@ interface StoredSave extends SoundPreferences {
   vibration: boolean;
   progress: SerializedProgress;
   journal?: Journal;
+  stamina?: Stamina;
+  attempt?: 'main' | number | null;
 }
 
 function bootstrap(): void {
@@ -42,6 +46,7 @@ function bootstrap(): void {
   let engine = new PocketSortEngine();
   const gm = __GM_ENABLED__ ? new Preview() : undefined;
   const playVideo = createRewardedVideo(plat.name);
+  const offer = new PlayOffer(playVideo, hasRewardedProvider(plat.name));
   let videoStatus: VideoStatus = playVideo ? 'ready' : 'off';
 
   let celebration: Celebration | undefined;
@@ -56,16 +61,31 @@ function bootstrap(): void {
 
   const saveSlot = new SaveSlot(plat, SAVE_KEY);
   const saved = saveSlot.load<StoredSave>();
-  let showTitle = GM || !!saved?.progress;
+  let showTitle = true;
+  let energy = stamina(saved?.stamina);
+  let active = false;
+  let interrupted = saved?.attempt;
   audio.startSession(saved);
   if (typeof saved?.vibration === 'boolean') VIBE.on = saved.vibration;
-  if (saved?.progress) engine.importProgress(saved.progress);
+  if (saved?.progress) {
+    const p = saved.progress;
+    engine.importProgress({ ...p, calendarRuns: [] });
+    if (interrupted === undefined) {
+      // The previous format did not mark an active run explicitly.
+      const changed = p.checkpointSlots && p.slots &&
+        JSON.stringify(p.slots) !== JSON.stringify(p.checkpointSlots);
+      const days = Array.isArray(p.calendarRuns) ? p.calendarRuns : [];
+      interrupted = days[days.length - 1]?.day || (changed ? 'main' : null);
+      if (changed && interrupted !== 'main') engine.restartFromCheckpoint(true);
+    }
+    if (interrupted === 'main') engine.restartFromCheckpoint(true);
+    engine.drainEvents();
+  }
   let journal = readJournal(saved?.journal, engine.lastOpenedTier, engine.completedCalendars);
 
   // URL parameter overrides (?play=1, ?mode=calendar&cal=10, ?campaign=full&stage=44)
   if (__GM_ENABLED__ && HAS_DOM && typeof location !== 'undefined') {
     const qs = new URLSearchParams(location.search);
-    if (qs.get('play') === '1') showTitle = false;
     const modeParam = qs.get('mode');
     const calParam = qs.get('cal');
     const campParam = qs.get('campaign');
@@ -92,6 +112,8 @@ function bootstrap(): void {
       ...audio.preferences,
       vibration: VIBE.on,
       progress: engine.exportProgress(),
+      stamina: stamina(energy),
+      attempt: active ? (engine.mode === GameMode.CalendarSingle ? engine.calendarIndex : 'main') : null,
       journal,
     };
     const before = saveSlot.notice;
@@ -132,8 +154,8 @@ function bootstrap(): void {
   let lastTool = BoosterType.None,
     lastUse = -Infinity;
 
-  const showToast = (text: string, subText?: string, color = '#ffe878', dur = 2.0) => {
-    toast = { text, subText, color, alpha: 1, yOff: 0, age: 0, timer: 0, dur };
+  const showToast = (text: string, subText?: string, color = '#ffe878', dur = 2.0, urgent = false) => {
+    toast = { text, subText, color, urgent, alpha: 1, yOff: 0, age: 0, timer: 0, dur };
   };
 
   let lastMerge = -Infinity;
@@ -289,6 +311,8 @@ function bootstrap(): void {
     star = nextStar;
     if (current.mode === GameMode.MainCampaign) journal.highest = Math.max(journal.highest, current.lastOpenedTier);
     lease = current.slots.find((s) => s.state === SlotState.RentOpened);
+    if (!(__GM_ENABLED__ && gm?.active) &&
+        events.some(e => e.type === 'level_up' || e.type === 'board_change' || e.type === 'calendar_win')) active = false;
     handleEngineEvents(events);
     const resolved = events.find(ev => ev.type === 'rainbow_resolve');
     if (resolved?.type === 'rainbow_resolve' && !events.some(ev => ev.type === 'level_up')) {
@@ -298,7 +322,7 @@ function bootstrap(): void {
     view.sync(current, events);
     if (current.mode === GameMode.CalendarSingle && current.calendarStatus === 'playing' &&
         events.some(e => e.type === 'move' || e.type === 'booster_used') && !hasCalendarMove(current.slots)) {
-      showToast('暂时无法继续整理', current.canUndo ? '可撤销上一步，或用洗牌重新整理' : '可用洗牌，或从设置中免费重试', '#ffdb8a', 2.6);
+      showToast('暂时无法继续整理', current.canUndo ? '可撤销上一步，或用洗牌重新整理' : '可用洗牌，或从设置中重试', '#ffdb8a', 2.6);
     }
     if (events.length > 0 || current.activeBooster !== BoosterType.None || activeHint) {
       idleTime = 0;
@@ -361,11 +385,56 @@ function bootstrap(): void {
     drawerOpen = true;
   };
 
-  const enterDay = (index: number) => {
+  const trial = () => __GM_ENABLED__ && (preview || gm?.active);
+  const leaveBoard = () => {
+    if (engine.mode === GameMode.CalendarSingle) engine.leaveCalendar();
+    else if (!showTitle && active && !trial()) engine.restartFromCheckpoint(true);
+    if (!trial()) active = false;
+    drawerOpen = false;
+    showTitle = true;
+    toast = null;
+    syncAll();
+    persist();
+  };
+
+  // Defer the exact input until the player chooses to watch. A failed revive
+  // never spends stamina, and no ad reward can be stored for a different run.
+  const payForPlay = (hit: HitRegion2D, watched: boolean, revive?: () => boolean) => {
+    if (trial()) return !revive || revive();
+    if (!saveSlot.isCurrent()) {
+      showToast('其他窗口已更新进度，请刷新后再玩', undefined, '#ffd085', 3, true);
+      return false;
+    }
+    const next = watched ? stamina(energy) : spendStamina(energy);
+    if (!next) {
+      const previous = { drawerOpen, drawerTab, board: engine.slots };
+      drawerOpen = true;
+      drawerTab = 'energy';
+      offer.request(ok => {
+        drawerOpen = previous.drawerOpen;
+        drawerTab = previous.drawerTab;
+        if (ok && engine.slots === previous.board) runButton(hit, true);
+      });
+      return false;
+    }
+    if (revive && !revive()) return false;
+    energy = next;
+    active = true;
+    return true;
+  };
+
+  const enterDay = (index: number, hit: HitRegion2D, watched: boolean) => {
+    if (!CALENDAR_LEVELS[index - 1]) return;
+    if (engine.mode === GameMode.CalendarSingle && engine.calendarIndex === index && engine.calendarStatus === 'playing') {
+      drawerOpen = false;
+      return;
+    }
+    if (!payForPlay(hit, watched)) return;
+    if (engine.mode === GameMode.CalendarSingle) engine.leaveCalendar();
+    else if (!showTitle && !trial()) engine.restartFromCheckpoint(true);
     drawerOpen = showTitle = false;
-    if (engine.mode === GameMode.CalendarSingle && engine.calendarIndex === index && engine.calendarStatus === 'playing') return;
     dayResult = '';
-    engine.startCalendarLevel(index, true);
+    engine.startCalendarLevel(index);
     syncAll();
     persist();
   };
@@ -377,6 +446,12 @@ function bootstrap(): void {
     drawerOpen = true;
     drawerTab = 'day';
   };
+
+  if (interrupted && !trial()) {
+    if (typeof interrupted === 'number') openDay(interrupted);
+    persist();
+    if (!saveSlot.notice) showToast('上局中途退出，挑战失败，请重新开始', undefined, '#ffd085', 3, true);
+  }
 
   const requestHint = () => {
     // A suggested source may differ from the current selection. Return the
@@ -409,7 +484,15 @@ function bootstrap(): void {
       syncAll();
       persist();
       showToast('获得 1 次' + toolNames[tool], undefined, '#a2ffc9', 1.4);
-    } else if (engine.rentToContinue('video')) syncAll();
+    } else {
+      // A full rescue ad covers this action even if the free daily plays ran out.
+      if (!trial() && !saveSlot.isCurrent()) return;
+      if (engine.rentToContinue('video')) {
+        if (!trial()) energy = spendStamina(energy) ?? stamina(energy);
+        syncAll();
+        persist();
+      }
+    }
   };
 
   const switchProfile = (profile: Profile) => {
@@ -433,7 +516,12 @@ function bootstrap(): void {
     syncAll();
   };
 
-  const runButton = (hit: HitRegion2D): void => {
+  const runButton = (hit: HitRegion2D, watched = false): void => {
+    if (offer.phase !== 'idle') {
+      if (hit.id === 'close_drawer') offer.cancel();
+      if (hit.id === 'watch') void offer.watch();
+      return;
+    }
     if (videoStatus === 'playing') return;
     if (purchase) {
       const buy = purchase;
@@ -525,7 +613,7 @@ function bootstrap(): void {
     }
     switch (hit.id) {
       case 'title_start_main':
-        if (!showTitle) return;
+        if (!showTitle || !payForPlay(hit, watched)) return;
         if (!engine.isNoMoreMoves) {
           view.showcase?.start();
           audio.setTransitioning(!!view.showcase?.moving);
@@ -533,17 +621,14 @@ function bootstrap(): void {
         showTitle = drawerOpen = false;
         engine.resumeMainCampaign();
         syncAll();
+        persist();
         return;
       case 'title_start_calendar':
-        enterDay(engine.calendarIndex || 1);
+        enterDay(engine.calendarIndex || 1, hit, watched);
         return;
       case 'go_lobby':
-        drawerOpen = false;
-        showTitle = true;
-        engine.resumeMainCampaign();
-        toast = null;
-        syncAll();
-        persist();
+      case 'switch_main':
+        leaveBoard();
         return;
       case 'open_drawer':
         drawerOpen = true;
@@ -609,13 +694,7 @@ function bootstrap(): void {
         openDay(hit.payload);
         return;
       case 'enter_day':
-        if (drawerOpen && drawerTab === 'day' && hit.payload === day) enterDay(day);
-        return;
-      case 'switch_main':
-        showTitle = drawerOpen = false;
-        engine.resumeMainCampaign();
-        syncAll();
-        persist();
+        if (drawerOpen && drawerTab === 'day' && hit.payload === day) enterDay(day, hit, watched);
         return;
       case 'booster':
         useTool(hit.payload as BoosterType);
@@ -631,7 +710,7 @@ function bootstrap(): void {
         } else if (h.kind === 'none') {
           showToast(
             '暂时没有合适的移动',
-            current.mode === GameMode.CalendarSingle ? '可用洗牌或免费重试' :
+            current.mode === GameMode.CalendarSingle ? '可用洗牌或重试' :
               current.canDeal ? '盘面较挤，留好空位再发币' : '请先开启空槽或使用道具',
             '#ffe578',
             1.5,
@@ -641,20 +720,25 @@ function bootstrap(): void {
       }
       case 'rescue_tool':
       case 'rescue_gold':
-        if (engine.rentToContinue(hit.id === 'rescue_tool' ? 'tool' : 'gold')) syncAll();
+        if (payForPlay(hit, watched, () => engine.rentToContinue(hit.id === 'rescue_tool' ? 'tool' : 'gold'))) {
+          syncAll();
+          persist();
+        }
         return;
       case 'rescue_video':
         void watchVideo();
         return;
       case 'btn_restart':
       case 'btn_checkpoint_retry':
+        if (showTitle || (!drawerOpen && !engine.isNoMoreMoves && engine.calendarStatus === 'playing') ||
+            !payForPlay(hit, watched)) return;
         drawerOpen = false;
         engine.restartFromCheckpoint();
         syncAll();
         persist();
         return;
       case 'cal_revive':
-        if (engine.reviveCalendarLevel()) {
+        if (payForPlay(hit, watched, () => engine.reviveCalendarLevel())) {
           syncAll();
           persist();
         }
@@ -722,6 +806,9 @@ function bootstrap(): void {
   });
 
   let controls = makeControls();
+  if (__GM_ENABLED__ && HAS_DOM && !trial() && !interrupted && new URLSearchParams(location.search).get('play') === '1') {
+    runButton({ id: 'title_start_main', x: 0, y: 0, w: 0, h: 0 });
+  }
   const cancelInput = () => {
     controls.cancel();
     view.showcase?.cancel();
@@ -772,6 +859,10 @@ function bootstrap(): void {
     if (videoStatus === 'playing') return;
     if (controls.busy || view.showcase?.interacting || (dealKeyDown && code !== 'Space')) {
       if (type === 'down' && code === 'Escape') cancelInput();
+      return;
+    }
+    if (offer.phase !== 'idle') {
+      if (code === 'Escape' && type === 'down') offer.cancel();
       return;
     }
     if (drawerOpen && code === 'Escape' && type === 'down') {
@@ -840,6 +931,8 @@ function bootstrap(): void {
     isReady: () => view.isReady(),
     renderer: view.preview?.renderer,
     getState: () => ({
+      energy: stamina(energy),
+      offer: offer.phase,
       showTitle,
       drawerOpen,
       drawerTab,
@@ -973,10 +1066,15 @@ function bootstrap(): void {
     const dt = Math.min(0.05, Math.max(0.001, elapsed));
     prevTime = now;
     clock += dt;
+    offer.tick(elapsed);
 
     if (celebration) {
       celebration.age += Math.min(0.08, elapsed);
-      if (celebration.age >= CELEBRATION_SECONDS) celebration = undefined;
+      if (celebration.age >= CELEBRATION_SECONDS) {
+        celebration = undefined;
+        // The next checkpoint already exists. Let the player explicitly start it.
+        if (!active && !trial()) leaveBoard();
+      }
     }
     if (!showTitle && !drawerOpen && !purchase && !staging()) {
       if (star && view.canTeachStar) starTime += dt;
@@ -1042,7 +1140,7 @@ function bootstrap(): void {
     view.update(dt, { showTitle, drawerOpen, modalOpen, snap });
     audio.setTransitioning(!!view.showcase?.moving);
     view.render({
-      snap, celebration, star, starTime,
+      snap, celebration, star, starTime, energy: stamina(energy).points, offer,
       muted: audio.muted, effects: audio.effects, scene: audio.scene,
       roomVolume: audio.roomVolume, roomStatus: audio.roomStatus,
       vibration: VIBE.on,

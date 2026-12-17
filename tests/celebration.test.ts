@@ -47,7 +47,7 @@ function render(s: Celebration, w = 390, h = 844) {
 
 describe('Campaign promotion', () => {
   it('shows the actual completed level, reward and primary objective, including a board change', () => {
-    expect(render(win)).toEqual(expect.arrayContaining(['第 17 关', '+65', '第 18 关目标', '9', '×3', '点击继续']));
+    expect(render(win)).toEqual(expect.arrayContaining(['第 17 关', '+65', '第 18 关目标', '9', '×3', '点击回首页']));
     const unlock = render({ ...win, rewardGold: 415, board: 2 });
     expect(unlock).toContain('解锁第 2 个币盘');
     expect(unlock).toContain('+415');
@@ -69,9 +69,9 @@ describe('Campaign promotion', () => {
     expect(labels.some(s => s.includes('+') || s.includes('×'))).toBe(false);
   });
 
-  it('still renders the continue prompt on early dismissal and clears the HUD at the deadline', () => {
+  it('still renders the home prompt on early dismissal and clears the HUD at the deadline', () => {
     const age = CELEBRATION_SECONDS - CELEBRATION_EXIT;
-    expect(render({ ...win, age })).toContain('点击继续');
+    expect(render({ ...win, age })).toContain('点击回首页');
     for (const time of [-1, 0, Number.NaN, CELEBRATION_SECONDS, 100]) {
       expect(render({ ...win, age: time })).toEqual([]);
     }

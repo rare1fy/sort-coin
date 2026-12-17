@@ -54,6 +54,7 @@ import {
 import { G, HAS_DOM, TOUCH_WEB, type SafeArea } from '../platform/index';
 
 export interface ToastBanner {
+  urgent?: boolean;
   text: string;
   subText?: string;
   color: string;
@@ -74,6 +75,8 @@ export interface HitRegion2D {
 export type VideoStatus = 'off' | 'ready' | 'playing' | 'cancelled' | 'error';
 
 export interface Render2DState {
+  energy?: number;
+  offer?: import('../core/playOffer').PlayOffer;
   effects?: boolean;
   scene?: import('../audio/scenes').Scene;
   roomVolume?: import('../audio/scenes').RoomVolume;
@@ -2115,6 +2118,9 @@ export class TableView {
         s.calendarStatus,
         s.isNoMoreMoves,
         st.videoStatus,
+        st.energy,
+        st.offer?.phase,
+        Math.floor((st.offer?.elapsed ?? 0) * 30),
         Math.ceil(s.timeLeft),
         s.movesLeft,
         s.mixedDeals,
@@ -2160,9 +2166,7 @@ export class TableView {
       this.table.lidClock = st.clock;
       this.table.begin(
         st.showTitle || display?.changingLabel
-          ? st.snap.playerLevel > 1 || st.snap.lastOpenedTier > 2 || st.snap.dealCountOnLevel || st.snap.slots[0].coins.length !== 4
-            ? '继续游戏'
-            : '开始游戏'
+          ? '开始游戏'
           : st.snap.mode === GameMode.MainCampaign
             ? this.prompt(st.snap) || '发币'
             : '',
@@ -2323,10 +2327,8 @@ export class TableView {
       }
       if (
         st.toast &&
-        !st.showTitle &&
         !st.purchase &&
-        !st.drawerOpen &&
-        this.modalBlend === 0 &&
+        (st.toast.urgent || (!st.showTitle && !st.drawerOpen && this.modalBlend === 0)) &&
         st.toast.alpha > 0.01
       ) {
         this.drawToast(st.toast);
@@ -3695,7 +3697,7 @@ export class TableView {
         this.enamel.choice(lx, by, bw * 2 + 14, bh, this.prompt(snap) + '   ·   取消', true);
         if (interactive) this.addHit('booster', lx, by, bw * 2 + 14, bh, BoosterType.None);
       } else if (this.table) {
-        this.enamel.choice(lx, by, bw, bh, '返回主线', false);
+        this.enamel.choice(lx, by, bw, bh, '返回首页', false);
         this.enamel.choice(rx, by, bw, bh, `日历  ${snap.calendarIndex}/${CALENDAR_LEVELS.length}`, true);
         if (interactive) {
           this.addHit('switch_main', lx, by, bw, bh);
@@ -3707,7 +3709,7 @@ export class TableView {
         ctx.font = `900 13px ${FONT}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('返回主线牌局', lx + bw * 0.5, by + bh * 0.5 + 0.5);
+        ctx.fillText('返回首页', lx + bw * 0.5, by + bh * 0.5 + 0.5);
         if (interactive) this.addHit('switch_main', lx, by, bw, bh);
 
         drawCartoonPillButton(ctx, rx, by, bw, bh, 17, '#5eb4ff', '#2a7dd4', '#164d8c');
@@ -3966,15 +3968,20 @@ export class TableView {
             : '保留当前盘面，借用一个空槽 ' + duration + ' 秒'
         : !cal
           ? '从本关最近的检查点重新开始'
-          : exhausted ? '本局已续关一次，可以免费重试' : '本局可免费续关一次，不计入个人纪录',
+          : exhausted ? '本局已续关一次，可以重试' : '本局可续关一次，不计入个人纪录',
       mx,
       top + 92,
       inner,
     );
+    if (!won) {
+      c.font = '900 12px ' + FONT;
+      c.fillStyle = '#176449';
+      c.fillText('重试或续关消耗 1 点体力 · 剩余 ' + (st.energy ?? 3), mx, top + 110, inner);
+    }
     if (won) c.fillText('日历进度   ' + count + ' / ' + CALENDAR_LEVELS.length, mx, top + 116, inner);
     const primary = won
       ? next ? '挑战日历 ' + next : '回到日历'
-      : exhausted ? '免费重试'
+      : exhausted ? '重试'
       : !cal
         ? '从检查点重试'
         : time
@@ -3995,7 +4002,7 @@ export class TableView {
     }
     if (cal || rescue) {
       const half = (inner - 10) * 0.5;
-      button(exhausted ? '回到日历' : cal ? '重新挑战' : '免费重试',
+      button(exhausted ? '回到日历' : cal ? '重新挑战' : '重试',
         exhausted ? 'open_drawer_cal' : 'btn_restart', left, top + h - 74, half, 46);
       button('返回首页', 'go_lobby', left + half + 10, top + h - 74, half, 46);
     } else button('返回首页', 'go_lobby', left, top + 194, inner, 46);

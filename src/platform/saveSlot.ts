@@ -31,6 +31,10 @@ export class SaveSlot {
     }
   }
 
+  isCurrent() {
+    return this.store.readStore(this.key) === this.previous;
+  }
+
   save(data: object) {
     const raw = JSON.stringify(data);
     const current = this.store.readStore(this.key);

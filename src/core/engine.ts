@@ -338,6 +338,13 @@ export class PocketSortEngine {
     this.refreshStuckState();
   }
 
+  leaveCalendar() {
+    if (this.mode !== GameMode.CalendarSingle) return;
+    const day = this.calendarIndex;
+    this.resumeMainCampaign();
+    this.days.delete(day);
+  }
+
   /** Starts one of the 38 official Calendar Single-Level puzzles (`index = 1..38`). */
   startCalendarLevel(calendarIndex: number, resume = false): RawCalendarLevel {
     this.storeDay();
@@ -1371,14 +1378,14 @@ export class PocketSortEngine {
   }
 
   /** Restarts current Main Campaign level from checkpoint (running `CheckpointSimplifierLogic` when losses >= 4!). */
-  restartFromCheckpoint(): void {
+  restartFromCheckpoint(abandoned = false): void {
     if (this.mode === GameMode.CalendarSingle) {
       this.startCalendarLevel(this.calendarIndex);
       return;
     }
     this.undoStack = [];
     // Resetting a fresh challenge from the menu must not skip its pressure.
-    if (this.isNoMoreMoves || !this.getCurrentStage().opening) this.lossCount++;
+    if (abandoned || this.isNoMoreMoves || !this.getCurrentStage().opening) this.lossCount++;
     this.rescued = false;
     this.cleanWinsInRow = 0;
     this.dealCountOnLevel = 0;

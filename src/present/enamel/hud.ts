@@ -8,6 +8,7 @@ import type { EnamelTable } from './scene';
 import { calendarSets, goalSeat, toolNames, type Goal } from './rack';
 import { boosterPackSize, boosterPrice } from '../../core/boosters';
 import { project, unproject, slotX, slotY, LENGTH, WELL, type EnamelLayout } from './layout';
+import { STAMINA_MAX } from '../../core/stamina';
 import { drawMenu, drawLobby, MenuMotion, type DrawerTab } from '../menu';
 import { button, cabinet, crest, stud } from './trim';
 
@@ -251,6 +252,15 @@ export class EnamelHud {
     if (__GM_ENABLED__ && st.gm?.active && interactive) this.hit('gm_badge', cx - span / 2, y - 21, span, 42);
     crest(c, cx, y, span, s * 0.914);
     giltText(c, t, cx, y - s * 0.013, s * 0.526, this.font, span * 0.65);
+    if (menu) {
+      const left = cx + span / 2 + 2;
+      const width = right - s * 0.62 - left;
+      if (width > 0) {
+        this.key(left, y - s * 0.34, width, s * 0.68, s * 0.24, true);
+        this.text('体力 ' + (st.energy ?? STAMINA_MAX) + '/' + STAMINA_MAX,
+          left + width / 2, y, s * 0.4, ivory, width * 0.91);
+      }
+    }
     return topY + s;
   }
 
