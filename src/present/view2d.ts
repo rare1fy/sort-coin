@@ -589,6 +589,8 @@ export class TableView {
   private readonly fx = new Feedback();
   onImpact?: (kind: 'land' | 'merge', value: number, slot: number) => void;
   onLand?: (tier: number, slot: number, depth: number, action: 'move' | 'deal' | 'return', offset: number) => void;
+  onPraise?: (slot: number) => void;
+  private lastPraise?: ToastBanner;
   onRail?: (kind: 'brush' | 'target' | 'hinge' | 'close', slot: number) => void;
   private brushDistance = 0;
   private pressed?: HitRegion2D;
@@ -4075,7 +4077,12 @@ export class TableView {
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, toast.alpha));
     const anchor = toast.slot === undefined ? null : L.slotRects[toast.slot];
-    if (anchor && this.table) {
+    if (anchor && toast.slot !== undefined) {
+      // A queued cue can be replaced or hidden. Sound only its first visible frame.
+      if (this.lastPraise !== toast) {
+        this.lastPraise = toast;
+        this.onPraise?.(toast.slot);
+      }
       // One brief glint at the move, with no persistent cover over the coins.
       const t = Math.min(1, toast.age / 0.95);
       const size = Math.min(20, L.W * 0.052);

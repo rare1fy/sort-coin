@@ -22,6 +22,30 @@ const maple: Mode[] = [
   [1326, -0.16, 4], [2063, 0.17, 3],
 ];
 
+// A short rising fifth. Render both notes into one voice so the overlap
+// limiter treats the ringing second note as part of the same gesture.
+export function makePraise(ctx: AudioContext): AudioBuffer {
+  const rate = 24000;
+  const buffer = ctx.createBuffer(1, Math.round(rate * 0.24), rate);
+  const pcm = buffer.getChannelData(0);
+  function note(start: number, hz: number, level: number, decay: number) {
+    const onset = Math.round(start * rate);
+    const release = Math.exp(-1 / (rate * decay));
+    const step = 2 * Math.PI * hz / rate;
+    let amp = level, glint = 0.22;
+    for (let i = onset; i < pcm.length; i++) {
+      const phase = (i - onset) * step;
+      const fade = Math.min(1, (i - onset) / 96, (pcm.length - 1 - i) / 288);
+      pcm[i] += fade * amp * (Math.sin(phase) + glint * Math.sin(2.64 * phase));
+      amp *= release;
+      glint *= 0.998;
+    }
+  }
+  note(0, 784, 0.47, 0.033);
+  note(0.068, 1175, 0.43, 0.046);
+  return buffer;
+}
+
 /** Render once per take, then replay the cached mono buffer on contact. */
 export function makeFoley(ctx: AudioContext, kind: FoleyKind, variant: number): AudioBuffer {
   const [length, peak] = clips[kind];

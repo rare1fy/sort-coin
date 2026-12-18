@@ -1,7 +1,7 @@
 // Dry close-mic transients, recorded tails and an independently controllable room.
 import { Ambience, crossfade, whenAudioIdle } from './ambience';
 import { isRoom, isScene, isVolume, sceneIds, type AmbienceScene, type Scene, type RoomStatus, type RoomVolume } from './scenes';
-import { makeFoley, type FoleyKind } from './foley';
+import { makeFoley, makePraise, type FoleyKind } from './foley';
 import { SFX_BASE64 } from '../assets/sfxData';
 import { G } from '../platform/index';
 
@@ -629,6 +629,19 @@ export class MintAudio {
   }
 
   /** Crisp low double-tap on invalid tap/move (stays 100% cohesive with SA3 tactile wood/acrylic timbre) */
+  playPraise(slot: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (!this.buffers.has('praise') && typeof ctx.createBuffer === 'function') {
+      try { this.buffers.set('praise', makePraise(ctx)); }
+      catch { /* Some hosts support oscillators only. */ }
+    }
+    if (!this.playBufferKey('praise', 0.31, 1, 0, 0, slotPan(slot) * 0.6)) {
+      this.fallbackTone(784, 0.115, 0.15, 0, 'sine');
+      this.fallbackTone(1175, 0.106, 0.18, 0.068, 'sine');
+    }
+  }
+
   playError(): void {
     const ok = this.playSample('ui_click', 0.56, 0.72, 0, 0.02);
     if (ok) {

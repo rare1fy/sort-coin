@@ -39,7 +39,9 @@ export class Coach {
     this.chain += made;
     if (events.some(e => e.type === 'booster_used')) this.pending = ['用得巧！这一步很关键'];
     if (this.empty === 0 && free > 0 && moved) {
-      this.pending = ['绝妙解围！', '你又腾出了一个空槽', '#a2ffc9'];
+      // A completed stack can free the destination even on a partial move.
+      const empty = s.slots.findIndex(slot => isSlotActive(slot) && !slot.coins.length);
+      this.pending = ['绝妙解围！', undefined, '#a2ffc9', empty];
     } else if (made && (this.chain === 3 || this.chain > 0 && this.chain % 5 === 0 || made > 1)) {
       this.pending = [this.chain + ' 连！太强了！', undefined, '#ffdf67', merged?.slotIndex];
     } else if (made || moved && free > this.empty) {

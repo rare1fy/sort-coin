@@ -187,6 +187,7 @@ function bootstrap(): void {
   view.onLand = (tier, slot, depth, action, offset) => {
     if (!showTitle) audio.playMove(tier, slot, depth, action, offset);
   };
+  view.onPraise = slot => audio.playPraise(slot);
   view.onRail = (kind, slot) => { if (!showTitle) audio.playRail(kind, slot); };
   view.onImpact = (kind, value, slot) => {
     if (showTitle) return;

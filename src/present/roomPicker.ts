@@ -9,11 +9,11 @@ const ink = '#123f38', gold = '#ffe299', ivory = '#fff7dc';
 
 const enamel: Record<AmbienceScene, [string, string]> = {
   rain: ['#57aed4', '#18498a'], fire: ['#ff814a', '#941c1a'],
-  summer: ['#ffc94a', '#ae4811'], sea: ['#39d5d9', '#005499'],
-  train: ['#8395d3', '#26255d'], shop: ['#ea8150', '#7c241a'],
+  sea: ['#39d5d9', '#005499'], shop: ['#ea8150', '#7c241a'],
   night: ['#7767d2', '#272061'], cafe: ['#c78b59', '#5d301d'],
   stream: ['#56c787', '#065644'], snow: ['#7cd6ed', '#2a609f'],
   space: ['#ae75dc', '#423483'], deep: ['#208ecb', '#052155'],
+  train: ['#8395d3', '#26255d'],
 };
 
 // Small stamped scenes. Canvas paths keep the artwork consistent on hosts
@@ -61,10 +61,6 @@ function mark(c: CanvasRenderingContext2D, id: AmbienceScene, x: number, y: numb
       c.fillStyle = '#ffe772';
       c.fill();
       circle(0, 4, 3.2, ivory);
-      break;
-    case 'summer':
-      circle(0, 0, 4.6, ivory);
-      for (let i = 0; i < 8; i++) { line(0, -7.1, 0, -9.3); c.rotate(Math.PI / 4); }
       break;
     case 'sea':
       circle(3.8, -5.3, 3.1, '#ffe47c');
@@ -168,14 +164,18 @@ export function roomPicker(p: Paint, hit: Hit, x: number, y: number, w: number,
   const cell = (w - 10) / 2;
   for (const [i, id] of sceneIds.entries()) {
     const bx = x + (i % 2) * (cell + 10), by = y + 86 + Math.floor(i / 2) * 47;
+    const single = i % 2 === 0 && i === sceneIds.length - 1;
+    const width = single ? w : cell;
     const on = scene === id;
-    const cy = by + 20 + button(c, bx, by, cell, 40, on ? 'jade' : 'ivory');
-    mark(c, id, bx + 22, cy, 14);
-    p.text(scenes[id][0], bx + (cell + 28) / 2, cy, 16, on ? ivory : ink, cell - 57);
+    const cy = by + 20 + button(c, bx, by, width, 40, on ? 'jade' : 'ivory');
+    const label = scenes[id][0];
+    const center = bx + width / 2;
+    mark(c, id, single ? center - 8 * label.length - 5 : bx + 22, cy, 14);
+    p.text(label, center + (single ? 19 : 14), cy, 16, on ? ivory : ink, width - 57);
     if (on) {
       c.save();
       // Pin the tick to the brass corner, outside the longest scene title.
-      c.translate(bx + cell - 7, cy - 14);
+      c.translate(bx + width - 7, cy - 14);
       c.beginPath();
       c.arc(0, 0, 8.5, 0, Math.PI * 2);
       c.fillStyle = '#00694e';
@@ -193,7 +193,7 @@ export function roomPicker(p: Paint, hit: Hit, x: number, y: number, w: number,
       c.stroke();
       c.restore();
     }
-    hit('btn_scene', bx, by - 2, cell, 46, id);
+    hit('btn_scene', bx, by - 2, width, 46, id);
   }
   const stride = (w - 44) / 4;
   const volumeY = y + 388;

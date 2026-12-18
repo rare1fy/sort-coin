@@ -14,7 +14,7 @@ type Setting = Exclude<AmbienceScene, 'rain' | 'fire'>;
 
 function* render(s: Landscape, scene: Setting, detail: boolean) {
   switch (scene) {
-    case 'summer': case 'sea': case 'night': case 'stream':
+    case 'sea': case 'night': case 'stream':
       return yield* nature(s, scene, detail);
     case 'train': case 'shop': case 'cafe':
       return yield* places(s, scene, detail);
@@ -25,7 +25,7 @@ function* render(s: Landscape, scene: Setting, detail: boolean) {
 
 // Sparse, pitched details read more prominently than diffuse water or air.
 const detailLevel: Partial<Record<Setting, number>> = {
-  night: 0.005, stream: 0.008, summer: 0.007, sea: 0.0065, deep: 0.006, space: 0.007, shop: 0.0068,
+  night: 0.005, stream: 0.008, sea: 0.0065, deep: 0.006, space: 0.007, shop: 0.0068,
 };
 
 // The two layers run on independent clocks. Only the current layer needs a

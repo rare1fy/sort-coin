@@ -1,10 +1,8 @@
-// Stable IDs go in saves. The first three rows are the everyday mixes.
+// Stable IDs go in saves. The final unpaired room spans the full row.
 export const scenes = {
   rain: ['雨夜窗边', '绵密雨声，水滴轻敲窗沿'],
   fire: ['壁炉小屋', '炉火低鸣，偶尔几声柴火轻响'],
-  summer: ['夏日午后', '老风扇摇头，窗外蝉鸣'],
   sea: ['海边木屋', '浪花退入细沙，远处传来鸥鸣'],
-  train: ['深夜列车', '车轮驶过接缝，车厢轻轻摇晃'],
   shop: ['老街钱庄', '门外是老街，手边是纸页声'],
   night: ['静谧夏夜', '草丛虫鸣，远处蛙声'],
   cafe: ['街角咖啡馆', '低声交谈，咖啡机冒着蒸汽'],
@@ -12,6 +10,7 @@ export const scenes = {
   snow: ['雪夜书房', '隔窗风雪，屋里暖气低鸣'],
   space: ['太空舱', '舱内气流，远处机械回响'],
   deep: ['水下世界', '水流环绕，气泡缓缓上浮'],
+  train: ['深夜列车', '车轮驶过接缝，车厢轻轻摇晃'],
 } as const;
 
 export type AmbienceScene = keyof typeof scenes;

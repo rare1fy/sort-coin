@@ -21,6 +21,22 @@ describe('Ambience on launch', () => {
     }
   });
 
+  it('never restores retired summer ambience, including on unmute or volume restore', () => {
+    const audio = new MintAudio();
+    const saved = JSON.parse('{"muted":true,"scene":"summer","lastScene":"summer","roomVolume":1}');
+    expect(sceneIds).not.toContain('summer');
+    audio.startSession(saved);
+    expect(audio.scene).toBe('off');
+    audio.muted = false;
+    expect(sceneIds).toContain(audio.scene);
+    expect(audio.roomVolume).toBe(1);
+    audio.restore({ ...saved, scene: 'off', muted: false });
+    audio.chooseVolume(2);
+    expect(sceneIds).toContain(audio.scene);
+    audio.startSession({ ...saved, muted: false });
+    expect(sceneIds).toContain(audio.scene);
+  });
+
   it('keeps manual choices through pauses and profile restores, then rerolls only the scene', () => {
     const audio = new MintAudio();
     const random = vi.fn(() => 0);
@@ -108,6 +124,44 @@ describe('Sound feedback on mini-game hosts', () => {
     ctx.currentTime += 0.1;
     audio.playMove(1);
     expect(hits[8].level / hits[0].level).toBeCloseTo(1, 1);
+  });
+
+  it('plays one cached, bounded voice per floating cue and obeys effects, mute and visibility', () => {
+    vi.useFakeTimers();
+    const start = vi.fn();
+    const pcm: Float32Array[] = [];
+    const ctx = {
+      currentTime: 1, destination: {},
+      createGain: () => ({ gain: { value: 1 }, connect() {} }),
+      createBuffer: (_n: number, size: number) => {
+        const data = new Float32Array(size);
+        pcm.push(data);
+        return { getChannelData: () => data };
+      },
+      createBufferSource: () => ({ start, connect() {}, stop() {} }),
+    };
+    vi.stubGlobal('wx', { createWebAudioContext: () => ctx });
+    const audio = new MintAudio();
+    audio.restore({ muted: false, effects: false, scene: 'train' });
+    audio.playPraise(0);
+    expect(start).not.toHaveBeenCalled();
+    audio.restore({ muted: false, effects: true, scene: 'off' });
+    audio.playPraise(0);
+    ctx.currentTime += 3;
+    audio.playPraise(14);
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(pcm).toHaveLength(1);
+    expect(pcm[0][0]).toBe(0);
+    expect(Math.abs(pcm[0][pcm[0].length - 1])).toBe(0);
+    const peak = Math.max(...pcm[0].map(Math.abs));
+    expect(peak).toBeGreaterThan(0.25);
+    expect(peak).toBeLessThan(0.65);
+    audio.muted = true;
+    audio.playPraise(2);
+    audio.muted = false;
+    audio.setVisible(false);
+    audio.playPraise(3);
+    expect(start).toHaveBeenCalledTimes(2);
   });
 
   it('saves the smash for a broken box and plays one unlock for simultaneous rewards', () => {

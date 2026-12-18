@@ -121,13 +121,17 @@ describe('Player menu', () => {
     expect(targets('retry').some((t) => t.id === 'btn_restart')).toBe(true);
   });
 
-  it('keeps all 12 rooms and volume controls reachable through settings on a compact phone', () => {
+  it('keeps all 11 rooms and volume controls reachable through settings on a compact phone', () => {
     for (const lobby of [true, false]) {
       const settings = targets('settings', lobby, 0, 1, true, 120, new Preview());
       expect(settings.some(b => b.id === 'drawer_tab' && b.payload === 'ambience')).toBe(true);
       const entries = targets('ambience', lobby, 0, 1, true, 120, new Preview());
       const scenes = entries.filter(h => h.id === 'btn_scene');
-      expect(sceneIds).toHaveLength(12);
+      expect(sceneIds).toHaveLength(11);
+      expect(sceneIds).not.toContain('summer');
+      const train = scenes.find(b => b.payload === 'train')!;
+      expect(train.x).toBeCloseTo(scenes[0].x);
+      expect(train.x + train.w).toBeCloseTo(scenes[1].x + scenes[1].w);
       expect(scenes.map(b => b.payload)).toEqual([...sceneIds, 'off']);
       const volumes = entries.filter(h => h.id === 'btn_room_volume');
       expect(volumes.map(b => b.payload)).toEqual([1, 2, 3]);

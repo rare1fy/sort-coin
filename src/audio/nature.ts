@@ -1,6 +1,6 @@
 import type { Landscape } from './landscape';
 
-type Place = 'summer' | 'sea' | 'night' | 'stream';
+type Place = 'sea' | 'night' | 'stream';
 const tau = 2 * Math.PI;
 
 // Rising breakers have a longer, quieter tail as they draw back down the beach.
@@ -12,20 +12,17 @@ function surf(t: number) {
 // Shared stereo air and water. Shape the body and the spray separately so
 // the bass surge reaches the listener just before the foam breaks.
 function* bed({ l, r, hz, random }: Landscape, scene: Place) {
-  const fan = scene === 'summer', sea = scene === 'sea', brook = scene === 'stream';
-  const cutoff = brook ? 0.51 : sea ? 0.49 : fan ? 0.26 : 0.18;
-  let a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, dcL = 0, dcR = 0, rotor = 0;
+  const sea = scene === 'sea', brook = scene === 'stream';
+  const cutoff = brook ? 0.51 : sea ? 0.49 : 0.18;
+  let a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, dcL = 0, dcR = 0;
   for (let i = 0; i < l.length; i += 128) {
     if (!(i % 1024)) yield;
     const t = i / hz;
     const wind = 0.54 + 0.22 * Math.sin(2.4 * t) + 0.14 * Math.sin(4.12 * t + 2) + 0.1 * Math.sin(8.5 * t);
-    const pan = fan ? 0.36 * Math.sin(t * 0.87) : 0.1 * Math.sin(t * 1.72);
-    const near = fan ? 1 - Math.abs(pan) : 1;
-    const low = sea ? 0.98 + 1.6 * surf(t + 0.44) : brook ? 0.78 : near * (1.18 + 0.62 * wind);
+    const pan = 0.1 * Math.sin(t * 1.72);
+    const low = sea ? 0.98 + 1.6 * surf(t + 0.44) : brook ? 0.78 : 1.18 + 0.62 * wind;
     const high = sea ? 0.036 + 0.33 * surf(t) : brook ? 0.19 + 0.11 * wind : 0.13 * wind * wind;
-    const mid = sea ? 0.22 + 0.55 * surf(t - 0.3) : brook ? 0.82 : fan ? 0.46 * near : 0.41 * wind;
-    const speed = tau * (114 + 0.52 * Math.sin(t * 1.8) + 0.31 * wind) / hz;
-    let motor = 0;
+    const mid = sea ? 0.22 + 0.55 * surf(t - 0.3) : brook ? 0.82 : 0.41 * wind;
     for (let j = i, end = Math.min(l.length, i + 128); j < end; j++) {
       a += cutoff * (2 * random() - 1 - a);
       b += 0.137 * (a - b);
@@ -35,14 +32,10 @@ function* bed({ l, r, hz, random }: Landscape, scene: Place) {
       f += 0.038 * (e - f);
       dcL += 0.019 * (c - dcL);
       dcR += 0.019 * (f - dcR);
-      if (fan) {
-        rotor += speed;
-        motor = (0.104 * Math.sin(rotor) + 0.057 * Math.sin(2.01 * rotor)) * near;
-      }
       const x = low * (c - dcL) + mid * (b - c) + high * (a - b);
       const y = low * (f - dcR) + mid * (e - f) + high * (d - e);
-      l[j] = (x + 0.32 * y + motor) * (1 - pan);
-      r[j] = (y + 0.32 * x + motor) * (1 + pan);
+      l[j] = (x + 0.32 * y) * (1 - pan);
+      r[j] = (y + 0.32 * x) * (1 + pan);
     }
   }
 }
@@ -78,16 +71,16 @@ function* sound(s: Landscape, at: number, span: number, from: number, to: number
 
 // Air excited in two narrow, slightly detuned bands. At dusk only the
 // distant colony remains, under a handful of much closer, shorter calls.
-function* insects({ l, r, hz, random }: Landscape, day: boolean) {
-  const damp = day ? 0.935 : 0.957;
+function* insects({ l, r, hz, random }: Landscape) {
+  const damp = 0.957;
   const k = damp * damp;
-  const a = 2 * damp * Math.cos(tau * (day ? 2380 : 3300) / hz);
-  const b = 2 * damp * Math.cos(tau * (day ? 2740 : 3110) / hz);
+  const a = 2 * damp * Math.cos(tau * 3300 / hz);
+  const b = 2 * damp * Math.cos(tau * 3110 / hz);
   let u = 0, v = 0, w = 0, y = 0, low = 0;
   for (let i = 0; i < l.length; i += 32) {
     if (!(i % 1024)) yield;
     const t = i / hz;
-    const swell = day ? 0.046 + 0.036 * Math.sin(1.7 * t) : 0.009 + 0.004 * Math.sin(4.7 * t);
+    const swell = 0.009 + 0.004 * Math.sin(4.7 * t);
     const left = swell * (0.66 + 0.34 * Math.cos(282 * t + 3 * Math.cos(t * 3)));
     const right = swell * (0.68 + 0.32 * Math.cos(310 * t));
     for (let j = i, end = Math.min(l.length, i + 32); j < end; j++) {
@@ -101,17 +94,8 @@ function* insects({ l, r, hz, random }: Landscape, day: boolean) {
   }
 }
 
-function* afternoon(s: Landscape) {
-  yield* insects(s, true);
-  // Two distant chimes with inharmonic partials, well below a coin strike.
-  for (const [at, pitch, gain] of [[6.35, 689, 0.13], [6.87, 917, 0.09]]) {
-    yield* sound(s, at, 1.4, pitch, pitch, gain, 0.46, 0.008, 5);
-    yield* sound(s, at, 0.52, pitch * 2.63, pitch * 2.63, 0.034, 0.4, 0.03, 6);
-  }
-}
-
 function* evening(s: Landscape) {
-  yield* insects(s, false);
+  yield* insects(s);
   const rand = s.random;
   // Two crickets answering at different rates across the pond.
   for (const side of [-0.47, 0.38]) {
@@ -177,7 +161,6 @@ function* creek(s: Landscape) {
 
 export function* nature(s: Landscape, scene: Place, detail: boolean) {
   if (!detail) yield* bed(s, scene);
-  else if (scene === 'summer') yield* afternoon(s);
   else if (scene === 'night') yield* evening(s);
   else if (scene === 'sea') yield* beach(s);
   else yield* creek(s);
