@@ -4,20 +4,25 @@ import { CALENDAR_LEVELS } from '../src/core/data/calendarLevels';
 import { PocketSortEngine } from '../src/core/engine';
 import { readJournal } from '../src/core/journal';
 import { layoutFor } from '../src/present/enamel/layout';
+import { button, localPress, pressTrim } from '../src/present/enamel/trim';
+import { standings } from '../src/present/standings';
+import { Cup } from '../src/platform/cup';
 import { Preview } from '../src/preview';
 import { drawMenu, menuTab, MenuMotion, type DrawerTab } from '../src/present/menu';
+
+const noop = () => {};
+function context(fillText: (label: string) => void = noop) {
+  return new Proxy(
+    { createLinearGradient: () => ({ addColorStop: noop }), fillText, measureText: (s: string) => ({ width: s.length * 15 }) },
+    { get: (target, key) => Reflect.get(target, key) ?? noop },
+  ) as unknown as CanvasRenderingContext2D;
+}
 
 function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true, gold = 120, gm?: Preview) {
   const layout = layoutFor(320, 568, { left: 0, top: 82, right: 0, bottom: 28 });
   const hits: Array<{ id: string; payload: unknown; x: number; y: number; w: number; h: number }> = [];
   // Capture actual hit registration, including the scale around the panel centre.
-  const noop = () => {};
-  const c = new Proxy(
-    { createLinearGradient: () => ({ addColorStop: noop }) },
-    {
-      get: (target, key) => Reflect.get(target, key) ?? noop,
-    },
-  ) as unknown as CanvasRenderingContext2D;
+  const c = context();
   drawMenu(
     {
       c,
@@ -49,6 +54,38 @@ function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true
 }
 
 describe('Player menu', () => {
+  it('presses only the intended key inside a scaled panel and releases it on lift', () => {
+    const c = context();
+    // A 100 x 40 key centred at (160, 480), scaled around (160, 280).
+    pressTrim(c, { x: 122.5, y: 415, w: 75, h: 30 });
+    const viewport = localPress(c, 160, 280, 0.75);
+    expect(button(c, 110, 410, 100, 40, 'jade')).toBe(0);
+    expect(button(c, 110, 460, 100, 40, 'ivory')).toBeGreaterThan(0);
+    pressTrim(c, viewport);
+    expect(button(c, 122.5, 415, 75, 30, 'red')).toBeGreaterThan(0);
+    pressTrim(c);
+    expect(button(c, 122.5, 415, 75, 30, 'red')).toBe(0);
+  });
+
+  it('distinguishes an empty leaderboard from a pending request and preserves the personal rank beside long names', () => {
+    const cup = new Cup({ readStore: () => null, writeStore: noop });
+    const draw = () => {
+      const labels: string[] = [];
+      const text = (s: string) => { labels.push(s); };
+      standings({ c: context(text), text, font: '', sparkle: noop, key: noop }, cup, 20, 0, 246, noop);
+      return labels;
+    };
+    expect(draw()).toContain('榜单加载中…');
+    cup.data = { day: '2026-12-18', count: 0, pages: 1, page: 0, rows: [] };
+    expect(draw()).toContain('首席虚位以待！');
+    const me = { name: '很长很长很长的游戏昵称', rank: 1, cleared: 4, moves: 91, mine: true };
+    cup.data = { ...cup.data, count: 1, rows: [me], me };
+    const labels = draw();
+    expect(labels).toContain('我');
+    expect(labels.some(l => l.startsWith('我的名次') && l.includes('1 / 1'))).toBe(true);
+    expect(labels.some(l => l.startsWith('很长') && l.endsWith('…'))).toBe(true);
+  });
+
   it('can reverse a switch in flight and stops repainting after a page turn', () => {
     const motion = new MenuMotion();
     const st = { drawerOpen: true, drawerTab: 'settings' as DrawerTab, muted: true, vibration: true, calendarPage: 0 };

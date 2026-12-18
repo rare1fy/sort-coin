@@ -9,7 +9,20 @@ export function pressTrim(c: Context, p?: Press) {
   else pressed.delete(c);
 }
 
-export function trimHeld(c: Context, x: number, y: number, w: number, h: number) {
+// Hit boxes are registered in viewport coordinates. Undo the panel
+// transform before testing the controls drawn in its local coordinates.
+export function localPress(c: Context, cx: number, cy: number, scale: number) {
+  const p = pressed.get(c);
+  if (p && scale > 0 && scale !== 1) {
+    pressTrim(c, {
+      x: cx + (p.x - cx) / scale, y: cy + (p.y - cy) / scale,
+      w: p.w / scale, h: p.h / scale,
+    });
+  }
+  return p;
+}
+
+function trimHeld(c: Context, x: number, y: number, w: number, h: number) {
   const p = pressed.get(c);
   return !!p && Math.abs(p.x + p.w / 2 - x - w / 2) < w / 2 && Math.abs(p.y + p.h / 2 - y - h / 2) < h / 2;
 }
@@ -62,13 +75,13 @@ export function button(c: Context, x: number, y: number, w: number, h: number, t
   const cx = x + w / 2, cy = y + h / 2;
   const held = trimHeld(c, x, y, w, h);
   const s = Math.min(1.15, h / 40);
-  const depth = (held ? 0.7 : 3.1) * s;
+  const travel = held ? 2.4 * s : 0;
   c.save();
   c.translate(cx, cy + 3.1 * s);
   outline(c, w, h, 0, round);
   edge(c, '#341607b0', 2 * s);
   fill(c, ramp(c, -w / 2, 0, w, 0, ['#773115', '#d18226', '#793818', '#bc7424', '#572211']));
-  c.translate(0, -depth);
+  c.translate(0, travel - 3.1 * s);
   outline(c, w, h, 0, round);
   fill(c, ramp(c, -w * 0.49, -h * 0.4, w * 0.98, h * 0.8, brass));
   edge(c, '#fff0ae', 0.78 * s);
@@ -78,20 +91,35 @@ export function button(c: Context, x: number, y: number, w: number, h: number, t
   fill(c, ramp(c, 0, -h / 2 + lip, 0, h - lip * 2, enamel[tone]));
   if (held) fill(c, '#42180030');
   edge(c, tone === 'ivory' ? '#fffcdf' : '#ffefad8c', s * 0.76);
-  if (h >= 28 && !held) {
-    // One reflected window, broken where the mullion falls across the bevel.
+  if (h >= 28) {
     c.clip();
-    c.translate(-w / 2 + lip, -h / 2 + lip);
+    // Reflect the same overhead light as the plunger. As the face sinks,
+    // the reflection shifts down and the rim occludes part of the light.
+    const top = -h / 2 + lip + travel;
+    const gloss = ramp(c, 0, top, 0, h * 0.41, ['#fffdec78', '#ffffff0e']);
+    if (held) c.globalAlpha *= 0.47;
+    c.beginPath();
+    c.moveTo(-w / 2, top);
+    c.lineTo(w / 2, top);
+    c.lineTo(w / 2, top + h * 0.26);
+    c.quadraticCurveTo(0, top + h * 0.5, -w / 2, top + h * 0.28);
+    c.closePath();
+    fill(c, gloss);
+    outline(c, w, h, lip + s * 1.75, round);
+    edge(c, ramp(c, 0, top, 0, h - 2 * lip, ['#ffffefc4', '#ffffef00', '#ffc87650']), s);
+    // One reflected window, broken where the mullion falls across the bevel.
+    c.translate(-w / 2 + lip, top);
     c.transform(1, 0, -0.41, 1, 0, 0);
     c.fillStyle = ramp(c, 0, 0, 0, h * 0.36, ['#ffffff8f', '#ffffff00']);
     c.fillRect(0, 0, h * 0.29, h * 0.36);
     c.fillRect(h * 0.33, 0, h * 0.074, h * 0.36);
   }
   c.restore();
+  return travel;
 }
 
 export function stud(c: Context, cx: number, cy: number, r: number, tone: Tone) {
-  button(c, cx - r, cy - r, r * 2, r * 2, tone, true);
+  return button(c, cx - r, cy - r, r * 2, r * 2, tone, true);
 }
 
 // The ribbon spans w including its folded tails. Its flat centre holds the title.
@@ -145,6 +173,16 @@ export function crest(c: Context, cx: number, cy: number, w: number, h: number) 
   path(0);
   edge(c, gold, 3.65 * s);
   fill(c, ramp(c, 0, -h * 0.5, 0, h * 0.9, ['#ff8755', '#f24425', '#c11811', '#a9180d']));
+  c.clip();
+  for (const side of [-1, 1]) {
+    const end = side * w * 0.41;
+    c.fillStyle = ramp(c, end, 0, -end * 0.24, 0, ['#78130791', '#ffb55052', '#ffe98b00']);
+    c.fillRect(end, -h / 2, -end * 0.24, h);
+  }
+  c.beginPath();
+  c.moveTo(-w * 0.39, -h * 0.23);
+  c.quadraticCurveTo(0, -h * 0.456, w * 0.39, -h * 0.23);
+  edge(c, ramp(c, -w * 0.39, 0, w * 0.78, 0, ['#ffde8700', '#fffcd481', '#ffdf8f00']), 1.25 * s);
   path(2.2 * s);
   edge(c, '#ffdb7b9c', 0.8 * s);
   c.restore();

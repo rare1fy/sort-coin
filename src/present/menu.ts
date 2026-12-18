@@ -6,12 +6,12 @@ import { CAMPAIGNS } from '../core/data/stagesData';
 import { GameMode, SingleLevelFailType, WinStreakRewardType, type EngineSnapshot } from '../core/types';
 import { getCurrentWinStreakReward } from '../core/progress';
 
-import { cupAvatar } from './cupAvatar';
+import { standings } from './standings';
 import { cupSeat, toolNames } from './enamel/rack';
 import { HAS_DOM } from '../platform';
 import { colorOf, giltText } from './enamel/coins';
 import type { EnamelHud } from './enamel/hud';
-import { button, cabinet, crest, stud, trimHeld } from './enamel/trim';
+import { button, cabinet, crest, localPress, pressTrim, stud } from './enamel/trim';
 import { menuBounds } from './enamel/layout';
 import type { LayoutMetrics, Render2DState } from './view2d';
 
@@ -94,6 +94,12 @@ function cupIcon(c: Context, x: number, y: number, size: number) {
   c.fillStyle = gold;
   c.fill();
   c.beginPath();
+  c.moveTo(-10, -13);
+  c.quadraticCurveTo(-10, -7, -7, -3);
+  c.strokeStyle = '#fffce0cf';
+  c.lineWidth = 1.8;
+  c.stroke();
+  c.beginPath();
   c.moveTo(-13, -16);
   c.lineTo(13, -16);
   c.lineWidth = 4;
@@ -123,6 +129,46 @@ function cupIcon(c: Context, x: number, y: number, size: number) {
   c.restore();
 }
 
+// A small star coin seen obliquely, with the milled edge on the outside.
+function titleCoin(c: Context, side: number) {
+  c.save();
+  c.translate(side * 2.51, 0.085);
+  c.rotate(side * 0.43);
+  c.scale(side * 0.205, 0.285);
+  dot(c, 0.31, 0.11, 1.09, '#07221cbc');
+  const edge = c.createLinearGradient(0, -1, 0, 1);
+  edge.addColorStop(0, '#ffe77b');
+  edge.addColorStop(0.32, '#fd9724');
+  edge.addColorStop(0.6, '#ffe26b');
+  edge.addColorStop(1, '#b84100');
+  dot(c, 0.29, 0.03, 1, edge);
+  c.lineWidth = 0.064;
+  c.strokeStyle = '#ab4b0c';
+  c.beginPath();
+  for (let i = -4; i <= 4; i++) {
+    const x = Math.cos(i * 0.28), y = Math.sin(i * 0.28);
+    c.moveTo(x, y);
+    c.lineTo(x + 0.26, y + 0.03);
+  }
+  c.stroke();
+  dot(c, 0, 0, 1, '#af4a0b');
+  dot(c, 0, -0.035, 0.97, '#fff6a2');
+  dot(c, 0, -0.01, 0.86, '#c76704');
+  dot(c, 0, 0.035, 0.79, edge);
+  c.lineJoin = 'round';
+  c.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = i * Math.PI / 5, r = i % 2 ? 0.32 : 0.64;
+    c.lineTo(r * Math.sin(a), -r * Math.cos(a));
+  }
+  c.lineWidth = 0.13;
+  c.strokeStyle = '#cf5e0b';
+  c.stroke();
+  c.fillStyle = '#fffce2';
+  c.fill();
+  c.restore();
+}
+
 // The logo is stamped from the same rounded typeface as the coins, so it
 // scales with the viewport without a second high-resolution texture.
 function wordmark(p: Paint, cx: number, cy: number, size: number) {
@@ -134,30 +180,43 @@ function wordmark(p: Paint, cx: number, cy: number, size: number) {
   c.textBaseline = 'middle';
   c.lineJoin = 'round';
   const light = c.createLinearGradient(0, -0.43 * size, 0, 0.55 * size);
-  light.addColorStop(0, '#fffef5');
-  light.addColorStop(0.54, '#ffefba');
-  light.addColorStop(1, '#ffbd3e');
+  light.addColorStop(0, '#ffffff');
+  light.addColorStop(0.48, '#fff6cd');
+  light.addColorStop(1, '#ffc44e');
+  const bevel = c.createLinearGradient(0, -size * 0.49, 0, size * 0.54);
+  bevel.addColorStop(0, '#ffcb66');
+  bevel.addColorStop(0.28, '#ee8d23');
+  bevel.addColorStop(0.55, '#aa440e');
+  bevel.addColorStop(1, '#d56312');
   const name = '码了个币';
   for (let i = 0; i < name.length; i++) {
     const t = i - (name.length - 1) / 2;
     c.save();
-    c.translate(t * 1.06 * size, 0.024 * t * t * size);
-    c.rotate(0.041 * t);
-    c.strokeStyle = '#081f1d';
-    c.lineWidth = 0.14 * size;
-    c.strokeText(name[i], 0, 0.087 * size);
-    c.strokeStyle = '#8d4017';
-    c.lineWidth = 0.096 * size;
-    c.strokeText(name[i], 0, 0.052 * size);
+    c.translate(t * 1.09 * size, 0.032 * t * t * size);
+    c.rotate(0.056 * t);
+    // Recessed contact shadow, warm sidewall and the ivory face. All
+    // strokes sit behind the face so that the cuts in 码 stay open.
+    c.strokeStyle = '#071e19';
+    c.lineWidth = 0.157 * size;
+    c.strokeText(name[i], 0, 0.093 * size);
+    c.strokeStyle = '#80320c';
+    c.lineWidth = 0.132 * size;
+    c.strokeText(name[i], 0, 0.055 * size);
+    c.strokeStyle = bevel;
+    c.lineWidth = 0.085 * size;
+    c.strokeText(name[i], 0, 0.022 * size);
+    c.fillStyle = '#fffff7';
+    c.fillText(name[i], 0, -0.022 * size);
     c.fillStyle = light;
     c.fillText(name[i], 0, 0);
     c.restore();
   }
   c.scale(size, size);
   for (const side of [-1, 1]) {
-    p.sparkle(side * 2.41, 0.08, 0.18);
-    p.sparkle(side * 2.64, -0.15, 0.07);
-    dot(c, side * 2.29, 0.33, 0.037, ivory);
+    titleCoin(c, side);
+    p.sparkle(side * 2.8, -0.21, 0.106);
+    p.sparkle(side * 2.3, 0.35, 0.075);
+    dot(c, side * 2.32, -0.23, 0.031, ivory);
   }
   c.restore();
 }
@@ -178,9 +237,9 @@ export function drawLobby(p: Paint, L: LayoutMetrics, st: Render2DState, after: 
   const debug = __GM_ENABLED__ && GM;
   const { x, y, w, h, other } = cupSeat(L, debug);
   const c = p.c;
-  button(c, x, y, w, h, 'jade');
+  const travel = button(c, x, y, w, h, 'jade');
   c.save();
-  if (trimHeld(c, x, y, w, h)) c.translate(0, 2.5);
+  c.translate(0, travel);
   const cy = y + h * 0.5;
   cupIcon(c, x + w * (debug ? 0.2 : 0.155), cy - h * 0.03, Math.min(h * 0.99, w * 0.252));
   giltText(c, '锦标赛', x + w * (debug ? 0.565 : 0.416), cy,
@@ -349,8 +408,72 @@ function symbol(c: Context, x: number, y: number, vibration: boolean) {
   c.restore();
 }
 
+// Match the ambient sound selector's left icon and trailing chevron.
+function settingsLink(p: Paint, x: number, y: number, w: number, label: string, debug = false, active = false) {
+  const c = p.c, cy = y + 21 + button(c, x, y, w, 42, active ? 'jade' : 'ivory');
+  c.save();
+  c.translate(x + 28, cy);
+  c.lineJoin = c.lineCap = 'round';
+  if (__GM_ENABLED__ && debug) {
+    for (const dy of [-7, 0, 7]) {
+      const dx = dy === 0 ? 5 : -5;
+      c.fillStyle = active ? gold : ink;
+      c.fillRect(-11, dy - 1.3, 22, 2.6);
+      dot(c, dx, dy + 0.8, 4.1, '#8e3a0d');
+      dot(c, dx, dy, 3.8, '#ffbf3c');
+      dot(c, dx, dy - 0.2, 2.8, '#e92d12');
+      dot(c, dx - 0.7, dy - 1.4, 1.1, ivory);
+    }
+  } else {
+    for (const side of [-1, 1]) {
+      c.save();
+      c.scale(side, 1);
+      c.beginPath();
+      c.moveTo(0, -7);
+      c.quadraticCurveTo(5, -11, 11, -9);
+      c.lineTo(11, 7);
+      c.quadraticCurveTo(5, 6, 0, 10);
+      c.closePath();
+      c.lineWidth = 3.5;
+      c.strokeStyle = ink;
+      c.stroke();
+      const page = c.createLinearGradient(0, 0, 11, 0);
+      page.addColorStop(0, '#ce8c38');
+      page.addColorStop(0.42, '#ffe694');
+      page.addColorStop(1, '#fffdf1');
+      c.fillStyle = page;
+      c.fill();
+      c.lineWidth = 1.3;
+      c.strokeStyle = '#af652b';
+      for (const dy of [-4, 0, 4]) {
+        c.beginPath();
+        c.moveTo(3, dy);
+        c.quadraticCurveTo(5, dy - 1.3, 8, dy - 1.2);
+        c.stroke();
+      }
+      c.restore();
+    }
+  }
+  const color = active ? ivory : ink;
+  c.lineWidth = 2.7;
+  c.strokeStyle = color;
+  c.beginPath();
+  c.moveTo(w - 48, -5);
+  c.lineTo(w - 43, 0);
+  c.lineTo(w - 48, 5);
+  c.stroke();
+  c.restore();
+  c.save();
+  c.font = '900 17px ' + p.font;
+  c.textAlign = 'left';
+  c.textBaseline = 'middle';
+  c.fillStyle = color;
+  c.fillText(label, x + 51, cy, w - 90);
+  c.restore();
+}
+
 function primary(p: Paint, x: number, y: number, w: number, h: number, label: string, resume = false) {
-  button(p.c, x, y, w, h, 'red');
+  y += button(p.c, x, y, w, h, 'red');
   const size = Math.min(22, h * 0.45);
   const cx = x + w / 2, cy = y + h / 2;
   if (resume) {
@@ -371,7 +494,7 @@ function primary(p: Paint, x: number, y: number, w: number, h: number, label: st
 
 function secondary(p: Paint, x: number, y: number, w: number, home: boolean) {
   const c = p.c, size = Math.min(16.5, w * 0.128);
-  button(c, x, y, w, 48, 'ivory');
+  y += button(c, x, y, w, 48, 'ivory');
   c.save();
   c.translate(x + w / 2 - size * 2.47, y + 24);
   c.scale(size / 16, size / 16);
@@ -442,6 +565,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   c.translate(cx, cy);
   c.scale(scale, scale);
   c.translate(-cx, -cy);
+  const viewportPress = localPress(c, cx, cy, scale);
   hit('drawer_noop', x, y, w, h);
   cabinet(c, x, y, w, h, true);
   const title = tab === 'energy' ? (st.offer?.phase === 'promo' ? '推广广告' : st.cup?.choice ? '锦标赛加赛' : '体力用完了')
@@ -663,55 +787,9 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   } else if (calendar) {
     const cup = st.cup;
     const data = cup?.data;
-    const self = data?.me;
     const entry = data?.entry;
     const ended = !!entry && (entry.cleared >= 10 || entry.failed && entry.used);
-    const px = (f: number) => left + width * f;
-    const color = ['#ffdd77', '#e2f8ff', '#ffc492'];
-    const my = self ? '我的名次  ' + self.rank + '    ·    已过 ' + self.cleared + ' 关' :
-      data ? '今日已有 ' + data.count + ' 人参赛' : cup ? '正在获取今日榜单' : '试玩模式不参与排名';
-    p.text('每日十关  ·  北京时间零点换题', cx, y + 57, 16, gold, width);
-    p.text('过关多的领先，同关比步数，再比达成先后', cx, y + 82, 13, ivory, width);
-    p.key(left, y + 101, width, 37, 12, true);
-    p.text(my, cx, y + 120, 16, '#ffe6a2', width - 8);
-    const cols = [0.08, 0.4, 0.723, 0.907];
-    const avatarX = px(0.157) + 14, nameX = avatarX + 18, nameEnd = px(0.645);
-    const repaint = () => { if (cup) cup.revision++; };
-    ['名次','参赛者','过关','用步'].forEach((v,i) => p.text(v, px(cols[i]), y + 160, 14, gold));
-    for (const [i,r] of (data?.rows || []).entries()) {
-      const py = y + 192 + i * 33;
-      c.fillStyle = r.mine ? '#d5a24d51' : i % 2 ? '#ffffff0c' : '#092d2955';
-      c.fillRect(left, py - 15, width, 31);
-      const fg = r.mine ? '#fff194' : ivory;
-      p.text(String(r.rank), px(cols[0]), py, 16, color[r.rank-1] || fg, width * 0.14);
-      cupAvatar(c, avatarX, py, r, repaint);
-      c.save();
-      c.font = '700 ' + (width < 268 ? 14 : 15) + 'px ' + p.font;
-      c.textAlign = 'left';
-      c.fillStyle = fg;
-      const room = nameEnd - nameX - (r.mine ? 21 : 0);
-      const chars = Array.from(r.name);
-      let label = r.name;
-      while (chars.length && c.measureText(label).width > room) {
-        chars.pop();
-        label = chars.join('') + '…';
-      }
-      c.fillText(label, nameX, py + 0.5, room);
-      if (r.mine) {
-        const meX = nameX + c.measureText(label).width + 12;
-        dot(c, meX, py, 9, '#ffdf80');
-        p.text('我', meX, py, 12);
-      }
-      c.restore();
-      p.text(String(r.cleared), px(cols[2]), py, 16, fg);
-      p.text(String(r.moves), px(cols[3]), py, 16, fg);
-    }
-    if (!data?.count) {
-      cupIcon(c, cx, y + 228, 68);
-      p.text(data ? '首席虚位以待！' : cup?.error || (cup ? '榜单加载中…' : '回到正式存档即可参赛'),
-        cx, y + 284, 17, ivory, width);
-      if (data) p.text('来拿下今天的第一个名次', cx, y + 312, 14, gold, width);
-    }
+    standings(p, cup, left, y, width, cupIcon);
     if (data && data.pages > 1) {
       for (const dir of [-1,1]) {
         const next = data.page + dir;
@@ -721,10 +799,11 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
         hit('cup_page', bx, y + 343, 80, 39, next);
       }
       p.text((data.page + 1) + ' / ' + data.pages, cx, y + 363, 15, ivory);
-    } else if (data?.count) p.text(self ? '今日参赛  ' + data.count + ' 人' : '上榜就看你了！', cx, y + 360, 15, gold, width);
-    p.text(cup?.error || (ended ? '今日成绩已上榜，明天再来！' :
-      entry?.used ? '今日重开与续命机会已使用' : '每天免费参赛一次，重开和续命共用一次广告机会'),
-      cx, y + 404, 14, cup?.error ? '#ffcf94' : ivory, width);
+    }
+    const note = cup?.error && data?.count ? cup.error : ended ? '今日成绩已上榜，明天再来！' :
+      entry?.used ? '今日重开与续命机会已使用' : entry ? '重开与续命共用一次看广告的机会'
+        : '每天免费一次 · 看广告重开或续命一次';
+    p.text(note, cx, y + 404, 13.5, cup?.error && data?.count ? '#ffcf94' : '#e5e7d7', width);
     const label = !cup ? '返回' : cup.busy ? '正在同步…' : cup.error ? '刷新榜单' :
       !st.showTitle ? '返回比赛' : ended ? '返回首页' : entry ? '继续第 ' + (entry.cleared + 1) + ' 关' : '免费参赛';
     primary(p, left, y + 428, width, 52, label);
@@ -778,7 +857,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     hit('drawer_tab', left, y + 157, width, 50, 'ambience');
     const mainY = y + h - (st.showTitle ? 78 : 143);
     const half = (width - 12) / 2;
-    p.choice(left, y + 218, width, 42, '玩法说明', false);
+    settingsLink(p, left, y + 218, width, '玩法说明');
     hit('drawer_tab', left, y + 218, width, 42, 'help');
     const streak = st.snap.winStreak;
     const prize = getCurrentWinStreakReward(streak);
@@ -787,7 +866,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     const info = st.showTitle ? (st.energy === undefined ? '主线过关直接继续，天天都有新比赛' : '开局 1 体力，过关免费继续，每天零点恢复 3 点') : st.snap.mode === GameMode.CalendarSingle ?
       st.cup ? '退出后可从锦标赛入口继续本局' : '试玩不影响正式存档' : '发币前再合成 ' + (prize.merges - streak.mergesCount) + ' 次可获' + name;
     if (__GM_ENABLED__ && gm) {
-      p.choice(left, y + 270, width, 42, gm.active ? 'GM 验收 · 试玩中' : 'GM 验收', gm.active);
+      settingsLink(p, left, y + 270, width, gm.active ? 'GM 验收 · 试玩中' : 'GM 验收', true, gm.active);
       hit('gm_open', left, y + 270, width, 42);
     }
     p.text(st.saveNotice || info, cx, y + (gm ? 338 : 286), 14, gold, width);
@@ -800,5 +879,6 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
       hit('drawer_tab', left + half + 12, mainY + 64, half, 48, 'retry');
     }
   }
+  pressTrim(c, viewportPress);
   c.restore();
 }

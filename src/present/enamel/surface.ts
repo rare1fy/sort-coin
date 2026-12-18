@@ -318,7 +318,10 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
         col=vec3(.095,.037,.016);
       } else if(kind<4.5) {
         float sd=-box(p.xy,vec2(1.34,.415),.282);
-        col=mix(vec3(.41,.024,.014),vec3(.98,.166,.085),.49+p.y);
+        float travel=smoothstep(0.,.97,press);
+        // A translucent cherry dome over a brighter core, with a deep red
+        // return at the lower edge where the curved glass meets the socket.
+        col=mix(vec3(.606,.018,.042),vec3(1.106,.221,.102),.49+p.y);
         col*=.60+.44*N.z-.20*N.x+.16*N.y;
         col+=.176*band(sd-.109,.015);
         col*=1.-.22*band(sd-.078,.019);
@@ -330,10 +333,23 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
         col+=vec3(.54,.53,.45)* (1.-smoothstep(-.02,.016,box(win,vec2(.131,.119),.023)))*
           smoothstep(.003,.014,abs(win.x))*smoothstep(.002,.012,abs(win.y-.032));
         col+=.18*band(sd-.20,.13)*max(0.,p.y-.03);
+        // The strip follows the radius of the moulded shoulder. As the
+        // cap sinks, its reflection glides towards the centre and narrows.
+        float crown=sd-.154+.031*p.x*p.x-.037*travel;
+        float top=smoothstep(.11,.26,p.y);
+        float gleam=band(p.x+.54-.34*travel,.312);
+        float strip=band(crown,.065-.021*travel)*.125+
+                    band(crown,.018)*(.085+.505*gleam);
+        col+=vec3(1.,.91,.78)*strip*top;
+        col+=vec3(.218,.023,.021)*band(sd-.044,.05)*max(0.,-N.y);
         float contact=min(length(p.xy-coinShadows.xy)-.184,length(p.xy-coinShadows.zw)-.195);
         col*=.52+.48*smoothstep(-.052,.048,contact);
-        col*=1.-.17*press;
-        vec4 art=texture2D(label,p.xy/vec2(2.4,.80)+.5);
+        col*=1.-travel*(.092+.22*(1.-smoothstep(.14,.304,p.z)));
+        vec2 face=p.xy/vec2(2.4,.80)+.5;
+        vec4 art=texture2D(label,face);
+        // Raised ivory casts a fine scarlet shadow without outlining glyphs.
+        float relief=texture2D(label,face+vec2(-.003,.029)).a;
+        col*=1.-vec3(.36,.60,.52)*relief;
         col=mix(col,art.rgb,art.a);
         keyLight=mix(keyLight,1.,art.a);
       } else {

@@ -1,6 +1,6 @@
 import { sceneIds, scenes, type AmbienceScene, type Scene } from '../audio/scenes';
 import type { EnamelHud } from './enamel/hud';
-import { button, trimHeld } from './enamel/trim';
+import { button } from './enamel/trim';
 import type { Render2DState } from './view2d';
 
 type Paint = Pick<EnamelHud, 'c' | 'text'>;
@@ -131,8 +131,7 @@ function mark(c: CanvasRenderingContext2D, id: AmbienceScene, x: number, y: numb
 
 export function roomSelector(p: Paint, x: number, y: number, w: number, scene: Scene) {
   const c = p.c;
-  const cy = y + (trimHeld(c, x, y, w, 42) ? 23 : 21);
-  button(c, x, y, w, 42, 'jade');
+  const cy = y + 21 + button(c, x, y, w, 42, 'jade');
   c.save();
   c.strokeStyle = gold;
   c.lineCap = c.lineJoin = 'round';
@@ -170,14 +169,13 @@ export function roomPicker(p: Paint, hit: Hit, x: number, y: number, w: number,
   for (const [i, id] of sceneIds.entries()) {
     const bx = x + (i % 2) * (cell + 10), by = y + 86 + Math.floor(i / 2) * 47;
     const on = scene === id;
-    const cy = by + (trimHeld(c, bx, by, cell, 40) ? 22 : 20);
-    button(c, bx, by, cell, 40, on ? 'jade' : 'ivory');
+    const cy = by + 20 + button(c, bx, by, cell, 40, on ? 'jade' : 'ivory');
     mark(c, id, bx + 22, cy, 14);
     p.text(scenes[id][0], bx + (cell + 28) / 2, cy, 16, on ? ivory : ink, cell - 57);
     if (on) {
       c.save();
       // Pin the tick to the brass corner, outside the longest scene title.
-      c.translate(bx + cell - 7, by + 6);
+      c.translate(bx + cell - 7, cy - 14);
       c.beginPath();
       c.arc(0, 0, 8.5, 0, Math.PI * 2);
       c.fillStyle = '#00694e';
@@ -203,8 +201,8 @@ export function roomPicker(p: Paint, hit: Hit, x: number, y: number, w: number,
   for (const [i, label] of ['关', '轻柔', '标准', '饱满'].entries()) {
     const bx = x + 44 + i * stride;
     const on = i === (scene === 'off' ? 0 : st.roomVolume ?? 2);
-    button(c, bx + 2, volumeY - 18, stride - 4, 36, on ? 'jade' : 'ivory');
-    p.text(label, bx + stride / 2, volumeY, 15, on ? gold : ink, stride - 12);
+    const travel = button(c, bx + 2, volumeY - 18, stride - 4, 36, on ? 'jade' : 'ivory');
+    p.text(label, bx + stride / 2, volumeY + travel, 15, on ? gold : ink, stride - 12);
     hit(i ? 'btn_room_volume' : 'btn_scene', bx, volumeY - 23, stride, 46, i || 'off');
   }
   p.text(scene === 'off' ? '下次打开游戏仍会关闭环境音' : '每次打开游戏随机播放，可随时切换',

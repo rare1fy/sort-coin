@@ -54,9 +54,9 @@ function pocketPath(c: Context, L: EnamelLayout, slot: number, height?: number) 
 // Sculpt each pictogram in the same 40-unit die. The short dark extrusion
 // and the moving light across the dial stay inside the button's brass rim.
 function medallion(c: Context, x: number, y: number, d: number, id: string, muted: boolean) {
-  stud(c, x, y, d * 0.51, 'jade');
+  const travel = stud(c, x, y, d * 0.51, 'jade');
   c.save();
-  c.translate(x, y);
+  c.translate(x, y + travel);
   c.scale(d / 40, d / 40);
   c.lineJoin = c.lineCap = 'round';
   const metal = c.createLinearGradient(0, -11, 0, 11);
@@ -472,7 +472,8 @@ export class EnamelHud {
 
   choice(x: number, y: number, w: number, h: number, text: string, active: boolean) {
     const main = active && w > 104;
-    button(this.c, x, y, w, h, main ? 'red' : active ? 'jade' : 'ivory');
+    const travel = button(this.c, x, y, w, h, main ? 'red' : active ? 'jade' : 'ivory');
+    y += travel;
     const size = Math.min(h * 0.405, main ? 21 : 17);
     if (main) giltText(this.c, text, x + w / 2, y + h * 0.49, size, this.font, w * 0.85);
     else this.text(text, x + w / 2, y + h / 2, size, active ? ivory : ink, w * 0.85);

@@ -48,6 +48,10 @@ export function giltText(
   // Leave Chinese counters open at phone sizes. The raised die is useful
   // on numeral-only coin faces where strokes have room to breathe.
   if (/[^0-9]/.test(txt)) {
+    if (height >= 18) {
+      ctx.fillStyle = '#36120491';
+      ctx.fillText(txt, x, y + height * 0.064, maxWidth);
+    }
     ctx.fillStyle = '#fff6d9';
     ctx.fillText(txt, x, y, maxWidth);
     ctx.restore();
