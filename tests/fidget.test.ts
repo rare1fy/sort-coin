@@ -34,6 +34,30 @@ describe('Lobby sounds', () => {
     vi.runAllTimers();
     ctx.createBuffer.mockClear();
 
+    // Continuous brushing used to retrigger a hard edge and a bed of
+    // noise. No extra hit should be queued when the finger stops.
+    for (let i = 0; i < 50; i++) {
+      ctx.currentTime = i * 0.02;
+      audio.playRail('brush', 2);
+    }
+    expect(hits.length).toBeGreaterThanOrEqual(7);
+    expect(hits.length).toBeLessThanOrEqual(9);
+    expect(hits.every(h => h.time === 0 && h.length === 81 * 48)).toBe(true);
+    hits.length = 0;
+    ctx.currentTime = 1;
+    audio.playRail('target', 2);
+    ctx.currentTime += 0.02;
+    audio.playRail('brush', 2);
+    audio.playRail('target', 2);
+    expect(hits.map(h => h.length)).toEqual([150 * 48]);
+    hits.length = 0;
+    for (let i = 0; i < 5; i++) {
+      ctx.currentTime = 1.2 + i * 0.017;
+      audio.playFidget('rim', 2, 0.8);
+    }
+    expect(hits.map(h => h.length)).toEqual(Array(5).fill(40 * 48));
+    ctx.currentTime = 2;
+    hits.length = 0;
     for (let i = 0; i < 10; i++) audio.playFidget('tooth', 2, 0.8);
     expect(hits.map(h => h.time)).toEqual([0, 9, 18, 27, 36, 45]);
     expect(hits[5].gain).toBeLessThan(hits[0].gain);

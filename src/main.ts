@@ -24,7 +24,7 @@ import { CELEBRATION_SECONDS, CELEBRATION_EXIT, type Celebration } from './prese
 import { starCoach, type StarCue } from './present/starCoach';
 import { G, HAS_DOM, initPlatform, VIBE } from './platform/index';
 import { createRewardedVideo, hasRewardedProvider } from './platform/rewarded';
-import { type Stamina, stamina, spendStamina } from './core/stamina';
+import { type RunState, runAfterEvents, type Stamina, stamina, spendStamina } from './core/stamina';
 import { PlayOffer } from './core/playOffer';
 import { toolNames } from './present/enamel/rack';
 import { calendarsPerPage, GM, type DrawerTab } from './present/menu';
@@ -37,7 +37,7 @@ interface StoredSave extends SoundPreferences {
   progress: SerializedProgress;
   journal?: Journal;
   stamina?: Stamina;
-  attempt?: 'main' | number | null;
+  attempt?: 'main' | 'next' | number | null;
 }
 
 function bootstrap(): void {
@@ -63,7 +63,7 @@ function bootstrap(): void {
   const saved = saveSlot.load<StoredSave>();
   let showTitle = true;
   let energy = stamina(saved?.stamina);
-  let active = false;
+  let run: RunState = 'idle';
   let interrupted = saved?.attempt;
   audio.startSession(saved);
   if (typeof saved?.vibration === 'boolean') VIBE.on = saved.vibration;
@@ -79,6 +79,12 @@ function bootstrap(): void {
       if (changed && interrupted !== 'main') engine.restartFromCheckpoint(true);
     }
     if (interrupted === 'main') engine.restartFromCheckpoint(true);
+    // Reopening during a clear resumes the earned board, even at zero energy.
+    if (interrupted === 'next') {
+      interrupted = null;
+      run = 'next';
+      showTitle = false;
+    }
     engine.drainEvents();
   }
   let journal = readJournal(saved?.journal, engine.lastOpenedTier, engine.completedCalendars);
@@ -113,7 +119,8 @@ function bootstrap(): void {
       vibration: VIBE.on,
       progress: engine.exportProgress(),
       stamina: stamina(energy),
-      attempt: active ? (engine.mode === GameMode.CalendarSingle ? engine.calendarIndex : 'main') : null,
+      attempt: run === 'idle' ? null : run === 'next' ? 'next' :
+        engine.mode === GameMode.CalendarSingle ? engine.calendarIndex : 'main',
       journal,
     };
     const before = saveSlot.notice;
@@ -311,8 +318,7 @@ function bootstrap(): void {
     star = nextStar;
     if (current.mode === GameMode.MainCampaign) journal.highest = Math.max(journal.highest, current.lastOpenedTier);
     lease = current.slots.find((s) => s.state === SlotState.RentOpened);
-    if (!(__GM_ENABLED__ && gm?.active) &&
-        events.some(e => e.type === 'level_up' || e.type === 'board_change' || e.type === 'calendar_win')) active = false;
+    if (!(__GM_ENABLED__ && (preview || gm?.active))) run = runAfterEvents(run, events);
     handleEngineEvents(events);
     const resolved = events.find(ev => ev.type === 'rainbow_resolve');
     if (resolved?.type === 'rainbow_resolve' && !events.some(ev => ev.type === 'level_up')) {
@@ -388,8 +394,8 @@ function bootstrap(): void {
   const trial = () => __GM_ENABLED__ && (preview || gm?.active);
   const leaveBoard = () => {
     if (engine.mode === GameMode.CalendarSingle) engine.leaveCalendar();
-    else if (!showTitle && active && !trial()) engine.restartFromCheckpoint(true);
-    if (!trial()) active = false;
+    else if (!showTitle && run === 'playing' && !trial()) engine.restartFromCheckpoint(true);
+    if (!trial()) run = 'idle';
     drawerOpen = false;
     showTitle = true;
     toast = null;
@@ -419,7 +425,7 @@ function bootstrap(): void {
     }
     if (revive && !revive()) return false;
     energy = next;
-    active = true;
+    run = 'playing';
     return true;
   };
 
@@ -429,9 +435,10 @@ function bootstrap(): void {
       drawerOpen = false;
       return;
     }
+    const abandoning = run === 'playing' && !showTitle && !trial();
     if (!payForPlay(hit, watched)) return;
     if (engine.mode === GameMode.CalendarSingle) engine.leaveCalendar();
-    else if (!showTitle && !trial()) engine.restartFromCheckpoint(true);
+    else if (abandoning) engine.restartFromCheckpoint(true);
     drawerOpen = showTitle = false;
     dayResult = '';
     engine.startCalendarLevel(index);
@@ -1070,11 +1077,7 @@ function bootstrap(): void {
 
     if (celebration) {
       celebration.age += Math.min(0.08, elapsed);
-      if (celebration.age >= CELEBRATION_SECONDS) {
-        celebration = undefined;
-        // The next checkpoint already exists. Let the player explicitly start it.
-        if (!active && !trial()) leaveBoard();
-      }
+      if (celebration.age >= CELEBRATION_SECONDS) celebration = undefined;
     }
     if (!showTitle && !drawerOpen && !purchase && !staging()) {
       if (star && view.canTeachStar) starTime += dt;

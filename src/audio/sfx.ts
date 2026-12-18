@@ -19,8 +19,8 @@ export type { Scene } from './scenes';
 const contacts = {
   drop: ['edge', 0.008, 0.68, 1.04, 'coin_land'],
   coin: ['tap', 0.05, 0.83, 1, 'coin_land'],
-  rim: ['riffle', 0.011, 0.56, 1.04, 'wave_tick'],
-  rub: ['edge', 0.018, 0.44, 1.06, 'coin_select'],
+  rim: ['edge', 0.011, 0.48, 0.89, 'wave_tick'],
+  rub: ['rub', 0.084, 0.40, 1, 'coin_select'],
   settle: ['seat', 0.012, 0.73, 0.95, 'coin_land'],
   tooth: ['edge', 0.009, 0.61, 1.03, 'wave_tick'],
   whirr: ['spin', 0.024, 0.39, 1, 'coin_select'],
@@ -58,8 +58,10 @@ function attack(ctx: AudioContext, soft: boolean) {
     seed = Math.imul(1664525, seed) + 1013904223 | 0;
     noise += ((seed / 2147483648) - noise) * (soft ? 0.28 : 0.79);
     const t = i / pcm.length;
-    if (soft) pcm[i] = noise * t * (1 - t) * 1.6;
-    else {
+    if (soft) {
+      const ring = 0.16 * Math.sin(0.31 * i) + 0.10 * Math.sin(0.48 * i);
+      pcm[i] = (0.24 * noise + ring) * 2 * t * (1 - t);
+    } else {
       pcm[i] = (upper * Math.sin(1.46 * i) + lower * Math.sin(0.92 * i) + noise * env * 0.46) * (1 - t);
       upper *= 0.995;
       lower *= 0.988;
@@ -80,9 +82,10 @@ export class MintAudio {
   private readonly spatial: VoiceRoute[] = [];
   private readonly fidgetReady: Partial<Record<TouchKind, number>> = {};
   private lastFidget = -1;
-  private lastStroke = -1;
   private lastCatch = -1;
   private lastUnlock = -1;
+  private lastBrush = -1;
+  private lastTarget = -1;
   private lastDuck = -1;
   private readonly rooms = new Map<AmbienceScene, Ambience>();
   private roomBus: GainNode | null = null;
@@ -285,7 +288,8 @@ export class MintAudio {
 
   private stopVoices(): void {
     for (const source of this.voices.keys()) this.release(source, true);
-    this.lastCatch = this.lastFidget = this.lastStroke = this.lastDuck = this.lastUnlock = -1;
+    this.lastCatch = this.lastFidget = this.lastDuck = this.lastUnlock = -1;
+    this.lastBrush = this.lastTarget = -1;
     for (const key of Object.keys(this.fidgetReady) as TouchKind[]) this.fidgetReady[key] = 0;
   }
 
@@ -562,9 +566,17 @@ export class MintAudio {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const pan = slotPan(slot);
-    if (kind === 'brush') this.playFidget('rub', slot % 5, 0.28, pan);
-    else if (kind === 'target') this.grain('tap', 0.32, 1.21, pan);
-    else if (kind === 'star') {
+    if (kind === 'brush') {
+      // Movement is quiet between notches. Never queue sound behind the finger.
+      if (ctx.currentTime - this.lastBrush < 0.12) return;
+      this.lastBrush = ctx.currentTime;
+      this.grain('rub', 0.18, 0.94 + (slot % 5) * 0.018, pan);
+    } else if (kind === 'target') {
+      this.lastBrush = ctx.currentTime;
+      if (ctx.currentTime - this.lastTarget < 0.07) return;
+      this.lastTarget = ctx.currentTime;
+      this.grain('tap', 0.27, 1.04, pan);
+    } else if (kind === 'star') {
       this.grain('riffle', 0.51, 1.06, pan, 0.1);
       this.grain('tap', 0.39, 1.27, pan, 0.169);
     } else if (kind === 'hinge') {
@@ -712,15 +724,10 @@ export class MintAudio {
     this.fidgetReady[kind] = now + delay + interval;
     if (energy > 0.75 && kind !== 'tooth' && kind !== 'groove') this.duckRoom();
     const g = gain * energy * (1 - 6 * delay);
-    if (kind === 'rub' && now - this.lastStroke > 0.063) {
-      this.lastStroke = now;
-      this.grain('rub', energy * 0.4, rate * (0.76 + 0.4 * energy), pan);
-    }
-    // When the next rim is already under the finger, use its short single
-    // edge instead of stacking several full rolls of four impacts.
-    const sound = kind === 'rim' && delay ? 'edge' : voice;
+    // One contact per crossed rim, one short resonant stroke per brush.
+    // Reserve multi-hit rolls for the feeder and the merge animation.
     const speed = rate * pitch * (kind === 'whirr' ? 0.61 + 0.77 * energy : 1);
-    if (!this.grain(sound, g, speed, pan, delay) &&
+    if (!this.grain(voice, g, speed, pan, delay) &&
         !this.playSample(sample, g * 0.86, speed, delay, 0.026, pan)) {
       const metal = kind === 'coin' || kind === 'rim' || kind === 'tooth' || kind === 'brass' || kind === 'impact';
       this.fallbackTone((metal ? 1040 : 295) * speed, g * 0.14, 0.046, delay, 'sine');

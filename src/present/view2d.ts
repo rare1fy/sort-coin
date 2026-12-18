@@ -644,19 +644,19 @@ export class TableView {
   private trackPointer(x: number, y: number, hover: number, capacity: number) {
     const g = this.grip!;
     this.idleUpdate = false;
-    if (!g.tool) {
-      this.brushDistance += Math.hypot(x - g.x, y - g.y);
-      const step = this.layout.slotRects[2].w * 0.42;
+    if (!g.tool) this.brushDistance += Math.hypot(x - g.x, y - g.y);
+    const changed = g.move(x, y, hover, capacity);
+    if (changed) this.revision++;
+    // A snap replaces the travel sound, even on a large pointer step.
+    if (changed && capacity > 0) {
+      this.brushDistance = 0;
+      this.slotFx('snap', hover);
+      this.onRail?.('target', hover);
+    } else if (!g.tool) {
+      const step = this.layout.slotRects[2].w * 0.9;
       if (this.brushDistance >= step) {
         this.brushDistance %= step;
         this.onRail?.('brush', hover >= 0 ? hover : g.source);
-      }
-    }
-    if (g.move(x, y, hover, capacity)) {
-      this.revision++;
-      if (capacity > 0) {
-        this.slotFx('snap', hover);
-        this.onRail?.('target', hover);
       }
     }
   }

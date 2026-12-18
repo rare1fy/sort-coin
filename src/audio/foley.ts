@@ -4,7 +4,7 @@ export type FoleyKind = 'tap' | 'edge' | 'riffle' | 'rub' | 'seat' | 'catch' | '
 // Length in milliseconds and dry peak. Keep the two friction sounds quieter
 // than the strikes even before the player's finger speed is applied.
 const clips: Record<FoleyKind, [number, number]> = {
-  tap: [150, 0.78], edge: [40, 0.62], riffle: [124, 0.68], rub: [106, 0.43],
+  tap: [150, 0.78], edge: [40, 0.62], riffle: [124, 0.68], rub: [81, 0.39],
   seat: [112, 0.75], catch: [155, 0.79], felt: [153, 0.30],
   spin: [32, 0.40], groove: [47, 0.55], frame: [91, 0.71], corner: [142, 0.72],
 };
@@ -131,12 +131,12 @@ export function makeFoley(ctx: AudioContext, kind: FoleyKind, variant: number): 
       break;
     }
     case 'rub':
-      grain(0, 98, 0.49, 390, 2200);
-      for (let t = 1; t < 91; t += 6 + 4 * random()) {
-        const force = (0.51 + random() * 0.49) * Math.sin(Math.PI * t / 93);
-        grain(t, 4.5, force, 1100, 5400);
-        knock(t, brass, force * 0.39, 0.78, 0.17);
-      }
+      // A finger damps the high modes. Let the contact ring briefly
+      // instead of generating a train of little impacts under the drag.
+      grain(0, 73, 0.16, 230, 1580);
+      knock(0.9, maple, 0.27, 1.33, 1.25);
+      knock(2.3, brass, 0.37, 0.56, 1.28);
+      knock(15 + random() * 8, brass, 0.2, 0.49, 1.22);
       break;
     case 'seat': {
       const rest = 13 + 8 * random();

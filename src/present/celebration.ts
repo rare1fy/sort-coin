@@ -254,7 +254,7 @@ function prize(c: Ctx, s: Celebration, font: string, wide: boolean) {
   button(c, -88, -23, 176, 46, 'ivory');
   c.font = '900 19px ' + font;
   c.fillStyle = '#124d40';
-  c.fillText('点击回首页', -8, 0, 106);
+  c.fillText('点击继续', -8, 0, 106);
   c.translate(46 + Math.sin(t * 6) * 2.7, 0);
   c.lineWidth = 2.6;
   c.strokeStyle = '#186451';
