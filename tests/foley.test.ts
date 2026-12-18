@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { makeFoley, type FoleyKind } from '../src/audio/foley';
 
 const kinds: FoleyKind[] = ['tap', 'edge', 'riffle', 'rub', 'seat', 'catch', 'felt',
-  'spin', 'groove', 'frame', 'corner'];
+  'spin', 'groove', 'frame', 'corner', 'praise'];
 
 function render(kind: FoleyKind, take: number, sampleRate = 48000) {
   const ctx = {
@@ -61,6 +61,18 @@ describe('Close-miked case and coin sounds', () => {
         const b = render(kind, take);
         expect(rms(b.map((x, i) => x - a[i]))).toBeGreaterThan(0.03);
       }
+    }
+  });
+
+  it('softens the fingertip skim into felt and leaves no ringing tail on praise', () => {
+    for (const rate of [22050, 44100, 48000]) for (let take = 0; take < 3; take++) {
+      const clip = render('praise', take, rate);
+      const edge = clip.subarray(0, Math.floor(rate * 0.045));
+      const felt = clip.subarray(Math.floor(rate * 0.07), Math.floor(rate * 0.12));
+      expect(brightness(edge)).toBeGreaterThan(1.7 * brightness(felt));
+      expect(brightness(clip)).toBeLessThan(0.8 * brightness(render('seat', take, rate)));
+      expect(rms(felt)).toBeGreaterThan(0.025);
+      expect(rms(clip.subarray(Math.floor(rate * 0.135)))).toBeLessThan(0.01);
     }
   });
 

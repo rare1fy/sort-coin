@@ -1,11 +1,11 @@
 export type FoleyKind = 'tap' | 'edge' | 'riffle' | 'rub' | 'seat' | 'catch' | 'felt'
-  | 'spin' | 'groove' | 'frame' | 'corner';
+  | 'spin' | 'groove' | 'frame' | 'corner' | 'praise';
 
 // Length in milliseconds and dry peak. Keep the two friction sounds quieter
 // than the strikes even before the player's finger speed is applied.
 const clips: Record<FoleyKind, [number, number]> = {
   tap: [150, 0.78], edge: [40, 0.62], riffle: [124, 0.68], rub: [81, 0.39],
-  seat: [112, 0.75], catch: [155, 0.79], felt: [153, 0.30],
+  seat: [112, 0.75], catch: [155, 0.79], felt: [153, 0.30], praise: [164, 0.42],
   spin: [32, 0.40], groove: [47, 0.55], frame: [91, 0.71], corner: [142, 0.72],
 };
 
@@ -21,30 +21,6 @@ const maple: Mode[] = [
   [221, 0.48, 12], [376, -0.37, 8], [673, 0.36, 7], [952, 0.28, 5],
   [1326, -0.16, 4], [2063, 0.17, 3],
 ];
-
-// A short rising fifth. Render both notes into one voice so the overlap
-// limiter treats the ringing second note as part of the same gesture.
-export function makePraise(ctx: AudioContext): AudioBuffer {
-  const rate = 24000;
-  const buffer = ctx.createBuffer(1, Math.round(rate * 0.24), rate);
-  const pcm = buffer.getChannelData(0);
-  function note(start: number, hz: number, level: number, decay: number) {
-    const onset = Math.round(start * rate);
-    const release = Math.exp(-1 / (rate * decay));
-    const step = 2 * Math.PI * hz / rate;
-    let amp = level, glint = 0.22;
-    for (let i = onset; i < pcm.length; i++) {
-      const phase = (i - onset) * step;
-      const fade = Math.min(1, (i - onset) / 96, (pcm.length - 1 - i) / 288);
-      pcm[i] += fade * amp * (Math.sin(phase) + glint * Math.sin(2.64 * phase));
-      amp *= release;
-      glint *= 0.998;
-    }
-  }
-  note(0, 784, 0.47, 0.033);
-  note(0.068, 1175, 0.43, 0.046);
-  return buffer;
-}
 
 /** Render once per take, then replay the cached mono buffer on contact. */
 export function makeFoley(ctx: AudioContext, kind: FoleyKind, variant: number): AudioBuffer {
@@ -181,6 +157,22 @@ export function makeFoley(ctx: AudioContext, kind: FoleyKind, variant: number): 
       grain(latch, 7, 1.24, 520, 5500);
       knock(latch + 0.8, brass, 0.57, 0.76, 0.7);
       knock(latch + 8, maple, 0.42, 1.17, 0.48);
+      break;
+    }
+    case 'praise': {
+      // A thumb skims a few reeds, then rests on the felt. The pad damps
+      // each ridge within a few ms, with no sustained pitch or hard strike.
+      grain(0, 94, 0.47, 140, 1190);
+      let at = 2 + random() * 2;
+      for (const pressure of [0.46, 0.88, 1, 0.67, 0.35]) {
+        grain(at, 7, 0.68 * pressure, 810, 3460);
+        knock(at + 1, brass, 0.38 * pressure, 0.61, 0.18);
+        knock(at + 2, maple, 0.13 * pressure, 1.5, 0.31);
+        at += 9 + random() * 6;
+      }
+      grain(at - 5, 89, 0.57, 130, 740);
+      grain(at + 4, 20, 0.7, 210, 1340);
+      knock(at + 8, maple, 0.32, 1.24, 0.68);
       break;
     }
     case 'felt':

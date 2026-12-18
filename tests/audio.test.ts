@@ -164,6 +164,16 @@ describe('Sound feedback on mini-game hosts', () => {
     expect(start).toHaveBeenCalledTimes(2);
   });
 
+  it('does not substitute a notification tone on hosts without sample buffers', () => {
+    vi.useFakeTimers();
+    const createOscillator = vi.fn();
+    const ctx = { currentTime: 1, destination: {}, createOscillator, createGain: () => ({ gain: { value: 1 }, connect() {} }) };
+    vi.stubGlobal('wx', { createWebAudioContext: () => ctx });
+    const audio = new MintAudio();
+    audio.playPraise(2);
+    expect(createOscillator).not.toHaveBeenCalled();
+  });
+
   it('saves the smash for a broken box and plays one unlock for simultaneous rewards', () => {
     vi.useFakeTimers();
     const levels: number[] = [];

@@ -4,7 +4,8 @@ import { HAS_DOM, TOUCH_WEB, makeCanvas } from '../../platform';
 import { BARREL_HALF_DEPTH, COIN_PROFILE, COIN_TILT, PITCH, type Point3 } from './layout';
 import { windowLight } from './surface';
 
-// Hue stays readable on a narrow strip of the crown, even for two-digit tiers.
+// The same 14 pigments repeat as the campaign advances. Keep pink (7)
+// and ice blue (13) distinct even when only a sliver of the rim is visible.
 export const colors = [
   '#e52423',
   '#087bea',
@@ -12,14 +13,14 @@ export const colors = [
   '#6ac51b',
   '#ff720d',
   '#a243dd',
-  '#f45994',
-  '#0bc9ba',
-  '#97323c',
-  '#374ac8',
-  '#9b551f',
+  '#fc63ae',
+  '#08c6ab',
+  '#900f42',
+  '#3533a7',
+  '#a26416',
   '#159454',
-  '#e83182',
-  '#7e88a1',
+  '#80daff',
+  '#6b7085',
 ];
 export const colorOf = (tier: number) => colors[(Math.max(1, tier) - 1) % colors.length];
 const pigments = colors.map((hex) =>
@@ -30,6 +31,38 @@ const poolSize = 320;
 const side = 8;
 const desktop = HAS_DOM && !TOUCH_WEB;
 const tile = desktop ? 256 : TOUCH_WEB ? 160 : 128;
+
+// Non-WebGL devices use the same pigments. Keep the sprite's moulded
+// edge and white reflections by treating its centre as the unlit colour.
+// Run once during sprite loading, never in the animation loop.
+export function tintCoinSprite(img: HTMLImageElement, tier: number): HTMLCanvasElement | HTMLImageElement {
+  const { width, height } = img;
+  try {
+    const canvas: HTMLCanvasElement = makeCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return img;
+    ctx.drawImage(img, 0, 0);
+    const image = ctx.getImageData(0, 0, width, height);
+    const pixels = image.data;
+    const center = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+    const mid = pixels[center] + pixels[center + 1] + pixels[center + 2];
+    if (!mid || mid === 765) return img;
+    const hex = parseInt(colorOf(tier).slice(1), 16);
+    const rgb = [hex >> 16, (hex >> 8) & 255, hex & 255];
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (!pixels[i + 3]) continue;
+      const value = pixels[i] + pixels[i + 1] + pixels[i + 2];
+      const shade = Math.min(1, value / mid);
+      const light = Math.max(0, (value - mid) / (765 - mid));
+      for (let k = 0; k < 3; k++) pixels[i + k] = rgb[k] * shade + (255 - rgb[k]) * light;
+    }
+    ctx.putImageData(image, 0, 0);
+    return canvas;
+  } catch {
+    // Some mini-game canvases can draw a sprite but don't allow pixel reads.
+    return img;
+  }
+}
 
 export function giltText(
   ctx: CanvasRenderingContext2D,

@@ -22,7 +22,7 @@ import {
   type EnamelLayout,
 } from './enamel/layout';
 import { cabinet, crest, pressTrim } from './enamel/trim';
-import { giltText } from './enamel/coins';
+import { colors, colorOf, giltText, tintCoinSprite } from './enamel/coins';
 import { EnamelHud } from './enamel/hud';
 import {
   CASINO_2D_DIMS,
@@ -264,23 +264,9 @@ const CREAM_BG = '#fff9ee';
 const GREEN_DEEP = '#167834';
 const ORANGE_DEEP = '#b34b0a';
 
-// Luminous, color-harmonized Korean candy numeral outlines (ZERO dirty jet-black soot!)
-const COIN_NUM_STYLES: ReadonlyArray<{ outline: string; fill: string }> = [
-  { outline: '#8c2b10', fill: '#ffffff' }, // T1 Coral-Orange
-  { outline: '#435368', fill: '#ffffff' }, // T2 Cool Silver-Blue
-  { outline: '#965008', fill: '#ffffff' }, // T3 Honey-Gold
-  { outline: '#144d94', fill: '#ffffff' }, // T4 Sky-Blue
-  { outline: '#1f6b18', fill: '#ffffff' }, // T5 Lime-Apple Green
-  { outline: '#531e8c', fill: '#ffffff' }, // T6 Grape-Violet
-  { outline: '#961e52', fill: '#ffffff' }, // T7 Bubblegum-Pink
-  { outline: '#0f6b64', fill: '#ffffff' }, // T8 Mint-Turquoise
-  { outline: '#8f1723', fill: '#ffffff' }, // T9 Cherry-Red
-  { outline: '#193b8f', fill: '#ffffff' }, // T10 Royal Cobalt-Indigo
-  { outline: '#9e480a', fill: '#ffffff' }, // T11 Mango-Amber
-  { outline: '#126630', fill: '#ffffff' }, // T12 Emerald-Jade
-  { outline: '#851b54', fill: '#ffffff' }, // T13 Berry-Magenta
-  { outline: '#8f6114', fill: '#ffffff' }, // T14 Butter-Champagne
-];
+// A deeper shade of each face keeps the white numerals clear on light tiers.
+const coinInk = colors.map(hex => hex.replace(/[a-f0-9]{2}/gi, channel =>
+  Math.round(parseInt(channel, 16) * 0.43).toString(16).padStart(2, '0')));
 
 function easeOutCubic(u: number): number {
   const k = 1 - Math.max(0, Math.min(1, u));
@@ -305,13 +291,8 @@ function easeInBack(u: number, s = 1.55): number {
 function getCoinSpriteKey(type: CoinType, tier: number, stage: number): Casino2DSpriteKey {
   if (type === CoinType.Hidden && stage > 0) return 'coin_hidden';
   if (type === CoinType.Rainbow) return 'coin_rainbow';
-  const idx = ((Math.max(1, tier) - 1) % 14) + 1;
+  const idx = ((Math.max(1, tier) - 1) % colors.length) + 1;
   return `coin_t${idx}` as Casino2DSpriteKey;
-}
-
-function getCoinNumStyle(tier: number): { outline: string; fill: string } {
-  const idx = (Math.max(1, tier) - 1) % COIN_NUM_STYLES.length;
-  return COIN_NUM_STYLES[idx];
 }
 
 function getSuitIconKey(slotIndex: number, isPrimaryLock: boolean): Casino2DSpriteKey | null {
@@ -446,7 +427,7 @@ export class TableView {
     setGoals(goals: Array<{ coinTier: number; remaining: number }> | null): void;
   };
   private readonly ctx: CanvasRenderingContext2D;
-  private readonly sprites: Partial<Record<Casino2DSpriteKey, HTMLImageElement>> = {};
+  private readonly sprites: Partial<Record<Casino2DSpriteKey, HTMLImageElement | HTMLCanvasElement>> = {};
   private loadedCount = 0;
   private readonly totalSprites: number;
 
@@ -842,7 +823,8 @@ export class TableView {
         continue;
       }
       img.onload = () => {
-        this.sprites[k] = img;
+        const numbered = /^coin_t(\d+)$/.exec(k);
+        this.sprites[k] = numbered ? tintCoinSprite(img, Number(numbered[1])) : img;
         this.loadedCount++;
       };
       img.onerror = () => {
@@ -3049,7 +3031,7 @@ export class TableView {
       ctx.save();
       ctx.beginPath();
       ctx.arc(cx, cy, w * 0.46, 0, Math.PI * 2);
-      ctx.fillStyle = '#e89d3c';
+      ctx.fillStyle = key === 'coin_hidden' ? '#30475e' : key === 'coin_rainbow' ? '#e89d3c' : colorOf(tier);
       ctx.fill();
       ctx.strokeStyle = INK_DARK;
       ctx.lineWidth = 2.4;
@@ -3059,7 +3041,7 @@ export class TableView {
 
     if (showNum) {
       const label = String(tier);
-      const st = getCoinNumStyle(tier);
+      const ink = coinInk[(Math.max(1, tier) - 1) % coinInk.length];
       const fSize = Math.round(size * (label.length >= 2 ? 0.38 : 0.48));
       ctx.save();
       ctx.translate(cx, cy + h * 0.055);
@@ -3067,7 +3049,7 @@ export class TableView {
       ctx.font = `900 ${fSize}px ${FONT}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      drawOutlinedText(ctx, label, 0, 0, st.fill, st.outline, Math.max(2.6, size * 0.068), 1.1);
+      drawOutlinedText(ctx, label, 0, 0, '#ffffff', ink, Math.max(2.6, size * 0.068), 1.1);
       ctx.restore();
     }
 

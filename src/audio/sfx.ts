@@ -1,7 +1,7 @@
 // Dry close-mic transients, recorded tails and an independently controllable room.
 import { Ambience, crossfade, whenAudioIdle } from './ambience';
 import { isRoom, isScene, isVolume, sceneIds, type AmbienceScene, type Scene, type RoomStatus, type RoomVolume } from './scenes';
-import { makeFoley, makePraise, type FoleyKind } from './foley';
+import { makeFoley, type FoleyKind } from './foley';
 import { SFX_BASE64 } from '../assets/sfxData';
 import { G } from '../platform/index';
 
@@ -43,7 +43,7 @@ export interface SoundPreferences {
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 export const slotPan = (slot: number) => (slot % 5 - 2) * 0.4;
-const warmOrder: FoleyKind[] = ['edge', 'tap', 'seat', 'riffle', 'rub', 'catch', 'felt',
+const warmOrder: FoleyKind[] = ['edge', 'tap', 'seat', 'praise', 'riffle', 'rub', 'catch', 'felt',
   'spin', 'groove', 'frame', 'corner'];
 type VoiceRoute = { volume: GainNode; side?: StereoPannerNode; onset: number; level: number };
 
@@ -266,7 +266,8 @@ export class MintAudio {
       this.cancelWarm = undefined;
       const kind = warmOrder[this.warmIndex % warmOrder.length];
       const variant = Math.floor(this.warmIndex++ / warmOrder.length);
-      try { this.buffers.set(kind + variant, makeFoley(ctx, kind, variant)); }
+      const key = kind + variant;
+      try { if (!this.buffers.has(key)) this.buffers.set(key, makeFoley(ctx, kind, variant)); }
       catch { this.warmIndex = warmOrder.length * 3; }
       if (this.warmIndex >= 3 && this.activeRoom !== 'off') this.rooms.get(this.activeRoom)?.setPreparingPaused(false);
       this.warmNext();
@@ -466,6 +467,12 @@ export class MintAudio {
     this.lastPicked.set(kind, variant);
     let key = kind + variant;
     if (!this.buffers.has(key)) key = kind + 0;
+    // A fast first merge can beat the idle warm-up. Keep the same soft
+    // texture on a cold start rather than substituting a generic attack.
+    if (kind === 'praise' && !this.buffers.has(key)) {
+      try { this.buffers.set(key, makeFoley(ctx, kind, 0)); }
+      catch { return false; }
+    }
     if (!this.buffers.has(key)) {
       const soft = kind === 'rub' || kind === 'felt' || kind === 'spin';
       key = soft ? 'brush' : 'tick';
@@ -628,20 +635,11 @@ export class MintAudio {
     if (!pop && !scatter) this.grain('riffle', 0.58, 1.13, pan, 0.422);
   }
 
-  /** Crisp low double-tap on invalid tap/move (stays 100% cohesive with SA3 tactile wood/acrylic timbre) */
   playPraise(slot: number): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    if (!this.buffers.has('praise') && typeof ctx.createBuffer === 'function') {
-      try { this.buffers.set('praise', makePraise(ctx)); }
-      catch { /* Some hosts support oscillators only. */ }
-    }
-    if (!this.playBufferKey('praise', 0.31, 1, 0, 0, slotPan(slot) * 0.6)) {
-      this.fallbackTone(784, 0.115, 0.15, 0, 'sine');
-      this.fallbackTone(1175, 0.106, 0.18, 0.068, 'sine');
-    }
+    this.grain('praise', 0.34, 1, slotPan(slot) * 0.6);
   }
 
+  /** Crisp low double-tap on invalid tap/move (stays 100% cohesive with SA3 tactile wood/acrylic timbre) */
   playError(): void {
     const ok = this.playSample('ui_click', 0.56, 0.72, 0, 0.02);
     if (ok) {
