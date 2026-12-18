@@ -863,7 +863,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     const prize = getCurrentWinStreakReward(streak);
     const name = prize.type === WinStreakRewardType.RainbowCoin ? '星星币' :
       prize.type === WinStreakRewardType.HighTierCoin ? '高阶币' : '连胜奖励';
-    const info = st.showTitle ? (st.energy === undefined ? '主线过关直接继续，天天都有新比赛' : '开局 1 体力，过关免费继续，每天零点恢复 3 点') : st.snap.mode === GameMode.CalendarSingle ?
+    const info = st.showTitle ? '开局 1 体力，过关返还，中途退出不退' : st.snap.mode === GameMode.CalendarSingle ?
       st.cup ? '退出后可从锦标赛入口继续本局' : '试玩不影响正式存档' : '发币前再合成 ' + (prize.merges - streak.mergesCount) + ' 次可获' + name;
     if (__GM_ENABLED__ && gm) {
       settingsLink(p, left, y + 270, width, gm.active ? 'GM 验收 · 试玩中' : 'GM 验收', true, gm.active);

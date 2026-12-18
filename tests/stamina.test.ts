@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PlayOffer } from '../src/core/playOffer';
-import { runAfterEvents, spendStamina, stamina } from '../src/core/stamina';
+import { returnStamina, runAfterEvents, settleRun, spendStamina, stamina } from '../src/core/stamina';
 
 describe('daily starts and revives', () => {
   it('keeps a paid run through consecutive wins and board changes until the next committed play', () => {
@@ -14,6 +14,42 @@ describe('daily starts and revives', () => {
     expect(runAfterEvents('next', [{ type: 'deal', dealtSlots: [], isHardDeal: false }])).toBe('playing');
     expect(runAfterEvents('next', [move])).toBe('playing');
     expect(runAfterEvents('playing', [{ type: 'calendar_win', levelIndex: 1, firstClear: true, rewardGold: 40 }])).toBe('idle');
+  });
+
+  it('returns one point per clear, reserves the next on play, and never refunds an exit', () => {
+    const day = new Date(2026, 11, 31, 23, 59);
+    const level = { type: 'level_up', newLevel: 2, levelsGained: 1, rewardGold: 35 } as const;
+    const board = { type: 'board_change', newBoardIndex: 1, firstTier: 10, lastTier: 15 } as const;
+    const first = spendStamina(null, day)!;
+    const entry = spendStamina(first, day)!;
+    const clear = settleRun('playing', entry, [level, board], day);
+    expect(clear).toEqual({run: 'next', energy: first});
+    expect(settleRun('next', first, [level], day)).toEqual(clear);
+    expect(settleRun('next', first, [{ type: 'slot_unlocked', slotIndex: 4, auto: true }], day)).toEqual(clear);
+    const play = settleRun('next', first, [{ type: 'deal', dealtSlots: [], isHardDeal: false }], day);
+    expect(play).toEqual({run: 'playing', energy: entry});
+    expect(settleRun('playing', entry, [{ type: 'no_more_moves' }], day)).toEqual(play);
+    expect(settleRun('idle', entry, [board], day)).toEqual({run: 'idle', energy: entry});
+    const revive = spendStamina(entry, day)!;
+    const win = settleRun('playing', revive, [{type:'calendar_win', levelIndex: 1, firstClear: false, rewardGold: 0}], day);
+    expect(win).toEqual({run: 'idle', energy: entry});
+  });
+
+  it('returns only the winning entry, including an ad-funded entry', () => {
+    const today = new Date(2026, 11, 31, 23, 59);
+    const tomorrow = new Date(2027, 0, 1);
+    const entry = spendStamina(undefined, today)!;
+    const revive = spendStamina(entry, today)!;
+    expect(returnStamina(revive, revive.day, today).points).toBe(2);
+    expect(returnStamina(entry, null, today).points).toBe(2);
+    const empty = spendStamina(revive, today)!;
+    const adWin = returnStamina(empty, empty.day, today);
+    expect(adWin.points).toBe(1);
+    expect(spendStamina(adWin, today)?.points).toBe(0);
+    expect(returnStamina(stamina(null, today), entry.day, today).points).toBe(3);
+    expect(returnStamina(revive, revive.day, tomorrow).points).toBe(3);
+    const newDay = spendStamina(revive, tomorrow)!;
+    expect(returnStamina(newDay, revive.day, tomorrow).points).toBe(2);
   });
 
   it('shares three plays per local date, with no rolling balance', () => {

@@ -16,8 +16,8 @@ export function runAfterEvents(run: RunState, events: readonly GameEvent[]): Run
   return next;
 }
 
-// A local calendar day grants three starts or revives, shared across modes.
-// A completed ad authorizes only the requested action, never a stored credit.
+// An entry reserves one daily point (or a completed ad). Only a win returns it.
+// Keep the reservation in memory so closing a game cannot refund an unfinished run.
 export const STAMINA_MAX = 3;
 export interface Stamina { day: string; points: number }
 
@@ -32,4 +32,25 @@ export function stamina(value: unknown, now = new Date()): Stamina {
 export function spendStamina(value: unknown, now = new Date()): Stamina | null {
   const state = stamina(value, now);
   return state.points > 0 ? { ...state, points: state.points - 1 } : null;
+}
+
+export function returnStamina(value: Stamina, reservedDay: string | null, now = new Date()): Stamina {
+  const current = stamina(value, now);
+  if (reservedDay !== current.day) return current;
+  return { ...current, points: Math.min(STAMINA_MAX, current.points + 1) };
+}
+
+// There is no "next level" button on the main board. The first actual move
+// on the earned checkpoint is its entry, not the automatic unlock or banner.
+export function settleRun(
+  run: RunState, energy: Stamina, events: readonly GameEvent[], now = new Date(),
+): { run: RunState; energy: Stamina } {
+  const next = runAfterEvents(run, events);
+  if (run === 'playing' && next !== 'playing') {
+    energy = returnStamina(energy, energy.day, now);
+  } else if (run === 'next' && next === 'playing') {
+    // A completed board always just returned one point, even after an ad.
+    energy = spendStamina(energy, now)!;
+  }
+  return { run: next, energy };
 }

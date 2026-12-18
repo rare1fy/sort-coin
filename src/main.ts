@@ -25,7 +25,7 @@ import { celebrationVoteAt, CELEBRATION_SECONDS, CELEBRATION_EXIT, type Celebrat
 import { starCoach, type StarCue } from './present/starCoach';
 import { G, HAS_DOM, initPlatform, VIBE } from './platform/index';
 import { createRewardedVideo, hasRewardedProvider } from './platform/rewarded';
-import { type RunState, runAfterEvents, type Stamina, stamina, spendStamina } from './core/stamina';
+import { type RunState, settleRun, returnStamina, type Stamina, stamina, spendStamina } from './core/stamina';
 import { PlayOffer } from './core/playOffer';
 import { toolNames } from './present/enamel/rack';
 import { Cup } from './platform/cup';
@@ -49,7 +49,6 @@ function bootstrap(): void {
   const audio = new MintAudio();
   const cup = new Cup(plat);
   const coach = new Coach();
-  const freeMain = typeof __FREE_MAIN__ !== 'undefined' && __FREE_MAIN__;
   let engine = new PocketSortEngine();
   const gm = __GM_ENABLED__ ? new Preview() : undefined;
   const playVideo = createRewardedVideo(plat.name);
@@ -99,11 +98,10 @@ function bootstrap(): void {
       if (changed && interrupted !== 'main') engine.restartFromCheckpoint(true);
     }
     if (interrupted === 'main') engine.restartFromCheckpoint(true);
-    // Reopening during a clear resumes the earned board, even at zero energy.
+    // Legacy saves held a point across clears. Release it once on migration.
     if (interrupted === 'next') {
+      energy = returnStamina(energy, saved.stamina?.day ?? null);
       interrupted = null;
-      run = 'next';
-      showTitle = false;
     }
     engine.drainEvents();
   }
@@ -139,7 +137,7 @@ function bootstrap(): void {
       vibration: VIBE.on,
       progress: engine.exportProgress(),
       stamina: stamina(energy),
-      attempt: run === 'idle' ? null : run === 'next' ? 'next' :
+      attempt: run !== 'playing' ? null :
         engine.mode === GameMode.CalendarSingle ? engine.calendarIndex : 'main',
       journal,
     };
@@ -342,10 +340,7 @@ function bootstrap(): void {
     }
     lease = current.slots.find((s) => s.state === SlotState.RentOpened);
     if (!(__GM_ENABLED__ && (preview || gm?.active))) {
-      // Viewing the free first lesson alone must not count as a failed attempt.
-      if (firstVisit && run === 'idle' && !showTitle && current.mode === GameMode.MainCampaign &&
-          events.some(e => e.type === 'move' || e.type === 'deal' || e.type === 'booster_used')) run = 'playing';
-      run = runAfterEvents(run, events);
+      ({ run, energy } = settleRun(run, energy, events));
     }
     handleEngineEvents(events);
     // The move which cleared the old level must not dismiss the new greeting.
@@ -410,11 +405,15 @@ function bootstrap(): void {
     syncAll();
   };
 
-  // The first lesson is a free, direct entry. Returning players use the lobby.
-  const firstVisit = !saved?.progress && !saveSlot.notice && !preview && showTitle;
-  if (firstVisit) showTitle = false;
+  // New players enter directly, so this is their first paid entry.
+  const initial = !saved?.progress && !saveSlot.notice && !preview && showTitle ? spendStamina(energy) : null;
+  if (initial) {
+    energy = initial;
+    run = 'playing';
+    showTitle = false;
+  }
   syncAll();
-  if (firstVisit) persist();
+  if (initial || saved?.attempt === 'next') persist();
 
   const staging = () => !!(view.showcase?.moving || view.finishingLevel || celebration);
   const playable = () =>
@@ -453,7 +452,7 @@ function bootstrap(): void {
       showToast('其他窗口已更新进度，请刷新后再玩', undefined, '#ffd085', 3, true);
       return false;
     }
-    const next = watched || freeMain ? stamina(energy) : spendStamina(energy);
+    const next = watched ? stamina(energy) : spendStamina(energy);
     if (!next) {
       const previous = { drawerOpen, drawerTab, board: engine.slots };
       drawerOpen = true;
@@ -561,7 +560,10 @@ function bootstrap(): void {
       // A full rescue ad covers this action even if the free daily plays ran out.
       if (!trial() && !saveSlot.isCurrent()) return;
       if (engine.rentToContinue('video')) {
-        if (!trial()) energy = spendStamina(energy) ?? stamina(energy);
+        if (!trial()) {
+          energy = spendStamina(energy) ?? stamina(energy);
+          run = 'playing';
+        }
         syncAll();
         persist();
       }
@@ -1229,7 +1231,7 @@ function bootstrap(): void {
       greeting: !staging() && !showTitle && !modalOpen && !drawerOpen && !toast ? greeting : undefined,
       canVote: !trial() && snap.mode === GameMode.MainCampaign,
       vote: opinions.get(snap.playerLevel)?.mine,
-      energy: freeMain ? undefined : stamina(energy).points, offer,
+      energy: stamina(energy).points, offer,
       muted: audio.muted, effects: audio.effects, scene: audio.scene,
       roomVolume: audio.roomVolume, roomStatus: audio.roomStatus,
       vibration: VIBE.on,
