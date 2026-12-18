@@ -21,6 +21,7 @@ export default defineConfig(({ command, mode }) => ({
     dedupe: ['three'],
   },
   define: {
+    __FREE_MAIN__: JSON.stringify(mode === 'domain'),
     __GM_ENABLED__: JSON.stringify(mode === 'github-gm' || (command === 'serve' && process.env.GAME_GM !== '0')),
     __DEV__: JSON.stringify(command === 'serve'),
     __BUILD__: JSON.stringify(stamp()),

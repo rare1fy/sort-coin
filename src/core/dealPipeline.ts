@@ -474,7 +474,7 @@ export function executePocketSortDeal(ctx: DealExecutionContext): DealResult {
     lossCount: ctx.lossCount,
     cleanWinsInRow: ctx.cleanWinsInRow,
     boardFullness,
-  }, stage.opening?.pressure);
+  }, stage.dealPressure);
   const activeModifiers = selectDealModifiers(diffState);
   const areMechanicsAllowed = !activeModifiers.includes(DealDifficultyModifier.DisableMechanics);
 
@@ -487,6 +487,7 @@ export function executePocketSortDeal(ctx: DealExecutionContext): DealResult {
 
   for (const feat of DEALER_ORDER) {
     const p = getStageMechanicParams(stage, feat, random);
+    if (feat === FeatureType.HiddenCoins && stage.opening?.hiddenChance && ctx.lossCount) p.percent = 0;
     const prep: DealerPrep = {
       feature: feat,
       chanceSucceeded: isChanceSuccessful(random, p.percent),
@@ -537,12 +538,16 @@ export function executePocketSortDeal(ctx: DealExecutionContext): DealResult {
     preps.set(feat, prep);
   }
 
-  // 5. Select & Shuffle slots (`ShuffleSlots` × 2, fill `N - 1` when `N >= 2`)
+  // 5. Deal wider only on the spacious part of a first attempt.
   const shuffledOrder = [...availableSlots];
   shuffleDealSlots(shuffledOrder, random, 2);
-  const slotsToFill = getSlotsToFillCount(shuffledOrder.length);
-  // A player who has cleared a buffer can still use it to sort a wide deal.
-  if (!stage.opening && slotsToFill < shuffledOrder.length) {
+  const wide = boardFullness < (stage.opening?.wideBelow ?? 0) && !ctx.lossCount &&
+    !slots.some(s => s.state === SlotState.RentOpened);
+  const slotsToFill = wide ? shuffledOrder.length : getSlotsToFillCount(shuffledOrder.length);
+  // Reward clearing a sorting pocket during the first mixed-colour lesson
+  // and after a failed attempt. Never consume the lease with a deal.
+  const keepBuffer = !stage.opening || ctx.playerLevel === 3 || ctx.lossCount > 0;
+  if (keepBuffer && slotsToFill < shuffledOrder.length) {
     const empty = shuffledOrder.findIndex(i => !slots[i].coins.length && !slots[i].slotTag);
     if (empty >= 0) {
       [shuffledOrder[empty], shuffledOrder[slotsToFill]] = [shuffledOrder[slotsToFill], shuffledOrder[empty]];

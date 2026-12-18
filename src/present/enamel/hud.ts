@@ -1,15 +1,16 @@
 import type { Casino2DSpriteKey } from '../../assets/casino2dAtlas';
-import { BoosterType, COINS_PER_SLOT_CAPACITY, GameMode, SlotState, type EngineSnapshot, type SlotModel } from '../../core/types';
+import { BoosterType, CoinType, COINS_PER_SLOT_CAPACITY, GameMode, SlotState, type EngineSnapshot, type SlotModel } from '../../core/types';
 import { getCurrentWinStreakReward } from '../../core/progress';
 import { openingLesson, stackLabel } from '../guide';
 import type { LayoutMetrics, Render2DState } from '../view2d';
 import { colorOf, giltText } from './coins';
 import type { EnamelTable } from './scene';
-import { calendarSets, goalSeat, toolNames, type Goal } from './rack';
+import type { Sparks } from './sparks';
+import { calendarSets, cupSeat, goalSeat, toolNames, type Goal } from './rack';
 import { boosterPackSize, boosterPrice } from '../../core/boosters';
 import { project, unproject, slotX, slotY, LENGTH, WELL, type EnamelLayout } from './layout';
 import { STAMINA_MAX } from '../../core/stamina';
-import { drawMenu, drawLobby, MenuMotion, type DrawerTab } from '../menu';
+import { drawMenu, drawLobby, GM, MenuMotion, type DrawerTab } from '../menu';
 import { button, cabinet, crest, stud } from './trim';
 
 type Rect = LayoutMetrics['slotRects'][number];
@@ -174,7 +175,7 @@ export class EnamelHud {
     c.fillStyle = color;
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    c.font = '900 ' + size + 'px ' + this.font;
+    c.font = (size < 18 && /[\u3400-\u9fff]/.test(t) ? '700 ' : '900 ') + size + 'px ' + this.font;
     c.fillText(t, x, y + 0.027 * size, width);
   }
 
@@ -244,20 +245,26 @@ export class EnamelHud {
     this.text(amount, star + (w + s * 0.31) * 0.5, y, s * 0.42, '#fff2c2', w - s * 0.55);
     const right = W - pad - s * 0.5;
     action(right, 'btn_mute');
-    if (!menu) action(right - s * 1.21, 'btn_hint');
     const cal = !menu && st.snap.mode === GameMode.CalendarSingle;
-    const t = (__GM_ENABLED__ && st.gm?.active ? '试玩 ' : '') + (cal ? '日历 ' + st.snap.calendarIndex : '第' + st.snap.playerLevel + '关');
-    const span = s * (t.length <= 3 ? 3.13 : 3.56);
-    const cx = menu ? Math.max(W / 2, star + w + span / 2 + s * 0.14) : W * 0.54;
-    if (__GM_ENABLED__ && st.gm?.active && interactive) this.hit('gm_badge', cx - span / 2, y - 21, span, 42);
-    crest(c, cx, y, span, s * 0.914);
-    giltText(c, t, cx, y - s * 0.013, s * 0.526, this.font, span * 0.65);
-    if (menu) {
+    const cup = cal && st.cup;
+    if (!menu && !cup) action(right - s * 1.21, 'btn_hint');
+    const trial = __GM_ENABLED__ && st.gm?.active;
+    const t = cup ? '锦标赛 ' + cup.round + '/10'
+      : cal ? '试玩 ' + st.snap.calendarIndex
+      : '第 ' + st.snap.playerLevel + ' 关';
+    const railLeft = star + w + s * 0.12;
+    const span = cup ? Math.min(s * 4.4, Math.max(s * 3.55, W - 2 * railLeft))
+      : s * (t.length <= 5 ? 3.13 : 3.56);
+    const cx = Math.max(W / 2, railLeft + span / 2);
+    if (trial && interactive) this.hit('gm_badge', cx - span / 2, y - 21, span, 42);
+    crest(c, cx, y, span, s * 0.946);
+    giltText(c, t, cx, y - s * 0.028, s * 0.5, this.font, span * 0.72);
+    if (menu && st.energy !== undefined) {
       const left = cx + span / 2 + 2;
       const width = right - s * 0.62 - left;
       if (width > 0) {
         this.key(left, y - s * 0.34, width, s * 0.68, s * 0.24, true);
-        this.text('体力 ' + (st.energy ?? STAMINA_MAX) + '/' + STAMINA_MAX,
+        this.text('体力 ' + st.energy + '/' + STAMINA_MAX,
           left + width / 2, y, s * 0.4, ivory, width * 0.91);
       }
     }
@@ -294,7 +301,7 @@ export class EnamelHud {
   ) {
     this.balance(L, st, gold, pop, on, false);
     const s = st.snap,
-      g = goalSeat(L, s, override);
+      g = goalSeat(L, s, override, !!st.cup && s.mode === GameMode.CalendarSingle);
     const zoom = 1 + Math.sin(resonance * Math.PI) * 0.048;
     table.goals(g, zoom);
     const h = g.size * zoom,
@@ -325,7 +332,8 @@ export class EnamelHud {
       this.text('目标', x - h * 2.36, g.y, h * 0.35, '#ffda80', h * 0.81);
       const progress = amount + '/' + target.targetCount;
       this.text(progress, x + g.items[0].textX * h, g.y, h * 0.47, finished ? '#a4ffc6' : ivory, h * 1.25);
-      const lesson = openingLesson(s);
+      const firstHidden = s.playerLevel === 6 && s.slots.some(slot => slot.coins.some(coin => coin.type === CoinType.Hidden));
+      const lesson = firstHidden ? ['移开前面的币', '问号就会揭开'] : openingLesson(s);
       if (finished) {
         this.text('目标达成', x + 1.74 * h, g.y, h * 0.362, '#a4ffc6', h * 1.9);
       } else if (lesson) {
@@ -393,6 +401,69 @@ export class EnamelHud {
     c.restore();
   }
 
+  // A pair of travelling highlights follows the brass edge at constant
+  // speed. These quads share the GPU batch and the static HUD stays cached.
+  cupOrbit(sparks: Sparks, L: LayoutMetrics, time: number) {
+    const { x, y, w, h } = cupSeat(L, __GM_ENABLED__ && GM);
+    sparks.mesh.renderOrder = 1;
+    // Match trim.outline's four corners, including the two short verticals.
+    const corner = h * 0.315, radius = corner + 1;
+    const long = w - 2 * corner, short = h - 2 * corner;
+    const cx = x + w / 2, cy = y + h / 2;
+    const half = long + short + Math.PI * radius;
+    const vertical = long + Math.PI / 2 * radius;
+    for (let side = 0; side < 2; side++) {
+      for (let j = 0; j < 7; j++) {
+        const d = (half * (2.3 + side + time * 0.43) - j * h * 0.144) % (half * 2);
+        const sign = d < half ? 1 : -1;
+        const u = d % half;
+        const v = Math.min(short, Math.max(0, u - vertical));
+        const a = Math.max(0, u - long - v) / radius;
+        const px = cx + sign * (Math.min(u, long) - long / 2 + radius * Math.sin(a));
+        const py = cy + sign * (v - short / 2 - radius * Math.cos(a));
+        const angle = a + (sign === 1 ? 0 : Math.PI);
+        const fade = 1 - j / 7;
+        sparks.streak(px, py, h * 0.38, h * 0.17 * fade, angle, '#ffd14e', 0.85 * fade);
+        if (!j) {
+          sparks.glow(px, py, h * 0.39, '#ffb324', 0.52);
+          sparks.put(px, py, h * (0.16 + 0.03 * Math.cos(time * 5 + side)), time * 0.92, '#fffce4', 1);
+        }
+      }
+    }
+  }
+
+  cupDock(L: LayoutMetrics, st: Render2DState, on: boolean) {
+    if (!st.cup) return;
+    const { round, used } = st.cup;
+    const width = Math.min(375, L.W * 0.88), x = (L.W - width) / 2;
+    const h = Math.min(L.dealH * 0.7, 48), cy = L.dealCy, c = this.c;
+    const done = Math.min(10, Math.max(0, round - (st.snap.calendarStatus === 'won' ? 0 : 1)));
+    button(c, x, cy - h / 2, width, h, 'jade');
+    this.text('已过 ' + done + '/10 关', x + width * 0.205, cy, h * 0.36, ivory, width * 0.31);
+    const step = width * 0.058;
+    for (let i = 0; i < 10; i++) {
+      const px = x + width * 0.411 + i * step;
+      c.beginPath();
+      c.arc(px, cy, step * 0.333, 0, 2 * Math.PI);
+      c.fillStyle = i < done ? '#ffcb42' : '#092e29';
+      c.fill();
+      c.lineWidth = 1.35;
+      c.strokeStyle = i < done ? '#fff4b3' : i === done ? '#ffdc7d' : '#69a696';
+      c.stroke();
+      if (i === done) this.sparkle(px, cy, step * 0.238);
+    }
+    const bh = Math.min(54, L.dockCardSize * 0.86);
+    const y = L.dockY + (L.dockCardSize - bh) / 2;
+    const right = x + width, bw = Math.min(136, width * 0.39);
+    const mid = x + (width - bw - 9) / 2;
+    this.text(used ? '重开或续命已用完' : '重开或续命 ×1', mid, y + bh * 0.29,
+      Math.min(18, bh * 0.39), used ? ivory : '#ffdf87', width - bw - 16);
+    this.text(used ? '坚持到最后！' : '看广告，共用一次机会', mid, y + bh * 0.76,
+      Math.min(15, bh * 0.3), ivory, width - bw - 16);
+    this.choice(right - bw, y, bw, bh, '排行榜', true);
+    if (on) this.hit('cup_board', right - bw, y, bw, bh);
+  }
+
   readonly menuMotion = new MenuMotion();
 
   drawer(L: LayoutMetrics, st: Render2DState, blend: number, tab: DrawerTab) {
@@ -450,10 +521,10 @@ export class EnamelHud {
     c.fillRect(0, 0, L.W, L.H);
     this.hit('cancel_tool', 0, 0, L.W, L.H);
     cabinet(c, x, y, w, h, false);
-    crest(c, L.W / 2, y + 25, Math.min(w - 36, 218), 47);
+    crest(c, L.W / 2, y + 8, Math.min(w - 36, 218), 47);
     this.hit('drawer_noop', x, y, w, h);
     const targeted = type === BoosterType.Hammer || type === BoosterType.FreeMove || type === BoosterType.Reverse;
-    giltText(c, '补充' + toolNames[type], L.W / 2, y + 25, 21, this.font, w * 0.54);
+    giltText(c, '补充' + toolNames[type], L.W / 2, y + 7, 21, this.font, w * 0.54);
     const offer = boosterPrice(type) + ' 金币购买 ' + boosterPackSize(type) +
       (targeted ? ' 次，选好目标后扣款' : ' 次，立即使用 1 次');
     let info = canBuy ? offer : '金币不足，需要 ' + boosterPrice(type) + ' 金币';
@@ -494,7 +565,7 @@ export class EnamelHud {
       w * 0.719,
     );
     if (!done && !rent && !free && sm.openAtPlayerLevel > 0)
-      this.text(sm.openAtPlayerLevel + '关免费', cx, cy + w * 0.59, w * 0.159, '#673713', w * 0.8);
+      this.text(sm.openAtPlayerLevel + '关免费', cx, cy + w * 0.59, w * 0.19, '#502404', w * 0.846);
   }
 
   curtain(L: EnamelLayout, slot: number, height: number, tier: number, count: number) {

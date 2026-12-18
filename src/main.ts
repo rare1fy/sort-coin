@@ -6,7 +6,7 @@ import { knownCampaign } from './core/save';
 import { GAME_CONFIG } from './core/data/configData';
 import { PocketSortEngine, type SerializedProgress } from './core/engine';
 import { hasCalendarMove } from './core/hintAndStuck';
-import { collectStamp, nextChallenge, nextStamp, PAGE_SIZE, readJournal, recordClear, type Journal } from './core/journal';
+import { readJournal, type Journal } from './core/journal';
 import { SaveSlot } from './platform/saveSlot';
 import { boosterBlock, boosterPrice } from './core/boosters';
 import { TableControls, validTargets } from './controls';
@@ -20,14 +20,18 @@ import {
   type MoveHintResult,
 } from './core/types';
 import { Preview, type Profile } from './preview';
-import { CELEBRATION_SECONDS, CELEBRATION_EXIT, type Celebration } from './present/celebration';
+import { welcome, type Greeting, type Opinion, type Vote } from './core/opinion';
+import { celebrationVoteAt, CELEBRATION_SECONDS, CELEBRATION_EXIT, type Celebration } from './present/celebration';
 import { starCoach, type StarCue } from './present/starCoach';
 import { G, HAS_DOM, initPlatform, VIBE } from './platform/index';
 import { createRewardedVideo, hasRewardedProvider } from './platform/rewarded';
 import { type RunState, runAfterEvents, type Stamina, stamina, spendStamina } from './core/stamina';
 import { PlayOffer } from './core/playOffer';
 import { toolNames } from './present/enamel/rack';
-import { calendarsPerPage, GM, type DrawerTab } from './present/menu';
+import { Cup } from './platform/cup';
+import { replayRound, ROUNDS, type Rescue } from './core/cup';
+import { Coach } from './core/coach';
+import { GM, type DrawerTab } from './present/menu';
 import { TableView, type HitRegion2D, type ToastBanner, type VideoStatus } from './present/view2d';
 
 const SAVE_KEY = 'pocket_sort_mint_v1';
@@ -43,6 +47,9 @@ interface StoredSave extends SoundPreferences {
 function bootstrap(): void {
   const plat = initPlatform();
   const audio = new MintAudio();
+  const cup = new Cup(plat);
+  const coach = new Coach();
+  const freeMain = typeof __FREE_MAIN__ !== 'undefined' && __FREE_MAIN__;
   let engine = new PocketSortEngine();
   const gm = __GM_ENABLED__ ? new Preview() : undefined;
   const playVideo = createRewardedVideo(plat.name);
@@ -50,12 +57,25 @@ function bootstrap(): void {
   let videoStatus: VideoStatus = playVideo ? 'ready' : 'off';
 
   let celebration: Celebration | undefined;
+  let greeting: Greeting | undefined;
+  let enteredLevel = 0;
+  const opinions = new Map<number, Opinion>();
+  const voting = new Set<number>();
+  const enterLevel = (level: number) => {
+    enteredLevel = level;
+    const intro = greeting = welcome(level, opinions.get(level));
+    void cup.opinion(level).then(data => {
+      if (voting.has(level) || enteredLevel !== level || greeting && greeting !== intro) return;
+      opinions.set(level, data);
+      if (greeting === intro && intro.age < 1.1) intro.title = welcome(level, data).title;
+    }).catch(() => { /* offline players see the authored estimate */ });
+  };
   let star: StarCue | null = null;
   let starTime = 0;
   let drawerOpen = false;
   let drawerTab: DrawerTab = 'settings';
   let calendarPage = 0;
-  let day = 1, dayResult = '', journalPage = 0, journalReceipt = '';
+  let dayResult = '';
   let slotOffer: { index: number; price: number } | undefined;
   let preview = GM;
 
@@ -161,8 +181,8 @@ function bootstrap(): void {
   let lastTool = BoosterType.None,
     lastUse = -Infinity;
 
-  const showToast = (text: string, subText?: string, color = '#ffe878', dur = 2.0, urgent = false) => {
-    toast = { text, subText, color, urgent, alpha: 1, yOff: 0, age: 0, timer: 0, dur };
+  const showToast = (text: string, subText?: string, color = '#ffe878', dur = 2.0, urgent = false, slot?: number) => {
+    toast = { text, subText, color, urgent, slot, alpha: 1, yOff: 0, age: 0, timer: 0, dur };
   };
 
   let lastMerge = -Infinity;
@@ -196,7 +216,8 @@ function bootstrap(): void {
     if (kind === 'level') {
       idleTime = 0;
       celebration = {
-        age: 0, level: cleared || current.playerLevel, nextLevel: current.playerLevel,
+        age: 0, level: cleared || current.playerLevel, hideVote: !!trial(),
+        vote: opinions.get(cleared || current.playerLevel)?.mine, nextLevel: current.playerLevel,
         goal: current.goals.find(g => g.isRealCheckPoint) ?? current.goals[0], board: newBoard, rewardGold,
       };
     }
@@ -216,11 +237,7 @@ function bootstrap(): void {
       } else if (ev.type === 'rainbow_resolve') {
         audio.playRail('star', ev.slotIndex);
       } else if (ev.type === 'merge') {
-        if (ev.isNewTier) {
-          const reward = nextStamp(journal);
-          showToast('合成了 ' + ev.toTier + ' 号新币',
-            ev.toTier === reward.target ? '可在设置里的藏币册领取道具' : undefined, '#ffe578', 1.65);
-        }
+        if (ev.isNewTier) showToast('漂亮！合出了 ' + ev.toTier + ' 号币', undefined, '#ffe578', 1.35);
       } else if (ev.type === 'deal') {
         audio.playDeal(ev.dealtSlots.length);
         plat.vibrate('light');
@@ -248,10 +265,7 @@ function bootstrap(): void {
             : ev.rewardType === WinStreakRewardType.HighTierCoin
               ? `获得 1 枚 ${ev.tier ?? ''} 号币`
               : `获得 ${ev.amount} 金币`;
-        const stamp = nextStamp(journal);
-        if (events.some(e => e.type === 'merge' && e.isNewTier && e.toTier === stamp.target)) {
-          showToast('连胜' + desc, '新币已入册，点设置可领道具', '#ffe478', 2.3);
-        } else showToast('连胜奖励', desc, '#ffe478', 2.2);
+        showToast('连胜奖励，' + desc, '你把节奏拿捏住了！', '#ffe478', 1.8);
       } else if (ev.type === 'booster_used') {
         const map: Partial<Record<BoosterType, 'shuffle' | 'hammer' | 'freemove' | 'reverse' | 'undo' | 'rent'>> = {
           [BoosterType.Shuffle]: 'shuffle',
@@ -266,7 +280,7 @@ function bootstrap(): void {
         lastUse = plat.now();
         plat.vibrate('medium');
       } else if (ev.type === 'calendar_win' || ev.type === 'calendar_fail' || ev.type === 'no_more_moves') {
-        if (ev.type === 'calendar_win') dayResult = recordClear(journal, current, ev.rewardGold);
+        if (ev.type === 'calendar_win') dayResult = ev.rewardGold ? '首次攻克这局，金币 +' + ev.rewardGold : '整盘收齐，好手法！';
         toast = null;
         videoStatus = playVideo ? 'ready' : 'off';
       } else if (ev.type === 'mistake') {
@@ -316,10 +330,33 @@ function bootstrap(): void {
     if (nextStar?.starUid !== star?.starUid || nextStar?.sourceSlot !== star?.sourceSlot ||
         nextStar?.targetSlot !== star?.targetSlot || nextStar?.reveal !== star?.reveal) starTime = 0;
     star = nextStar;
-    if (current.mode === GameMode.MainCampaign) journal.highest = Math.max(journal.highest, current.lastOpenedTier);
+    const ranked = cup.run && current.mode === GameMode.CalendarSingle && !(__GM_ENABLED__ && (preview || gm?.active));
+    if (ranked) {
+      for (const e of events) if (e.type === 'move') {
+        if (current.calendarStatus === 'playing' && !hasCalendarMove(current.slots)) {
+          current.calendarStatus = engine.calendarStatus = 'lost_moves';
+          events.push({ type: 'calendar_fail', reason: 'moves' });
+        }
+        cup.move(e.srcSlot * 16 + e.dstSlot, current.calendarStatus !== 'playing');
+      }
+    }
     lease = current.slots.find((s) => s.state === SlotState.RentOpened);
-    if (!(__GM_ENABLED__ && (preview || gm?.active))) run = runAfterEvents(run, events);
+    if (!(__GM_ENABLED__ && (preview || gm?.active))) {
+      // Viewing the free first lesson alone must not count as a failed attempt.
+      if (firstVisit && run === 'idle' && !showTitle && current.mode === GameMode.MainCampaign &&
+          events.some(e => e.type === 'move' || e.type === 'deal' || e.type === 'booster_used')) run = 'playing';
+      run = runAfterEvents(run, events);
+    }
     handleEngineEvents(events);
+    // The move which cleared the old level must not dismiss the new greeting.
+    if (events.some(e => e.type === 'move' || e.type === 'deal' || e.type === 'booster_used')) greeting = undefined;
+    if (showTitle || current.mode !== GameMode.MainCampaign) {
+      greeting = undefined;
+      enteredLevel = 0;
+    } else if (!drawerOpen && current.playerLevel !== enteredLevel && !current.isNoMoreMoves) {
+      enterLevel(current.playerLevel);
+    }
+    if (!showTitle && !drawerOpen) coach.observe(current, events);
     const resolved = events.find(ev => ev.type === 'rainbow_resolve');
     if (resolved?.type === 'rainbow_resolve' && !events.some(ev => ev.type === 'level_up')) {
       showToast('星星币变成了 ' + resolved.resolvedTier + ' 号币', '同号凑满十枚即可合成', '#ffe578', 1.55);
@@ -340,6 +377,7 @@ function bootstrap(): void {
 
   const toolReady = (type: BoosterType) => type !== lastTool || plat.now() - lastUse >= 280;
   const useTool = (type: BoosterType, confirmed = false) => {
+    if (cup.run && current.mode === GameMode.CalendarSingle && !(__GM_ENABLED__ && (preview || gm?.active))) return;
     if (type !== BoosterType.None && type !== engine.activeBooster) {
       // Ignore overlapping taps on an immediate action while it rebounds.
       if (!toolReady(type)) return;
@@ -372,8 +410,11 @@ function bootstrap(): void {
     syncAll();
   };
 
-  // Initial sync
+  // The first lesson is a free, direct entry. Returning players use the lobby.
+  const firstVisit = !saved?.progress && !saveSlot.notice && !preview && showTitle;
+  if (firstVisit) showTitle = false;
   syncAll();
+  if (firstVisit) persist();
 
   const staging = () => !!(view.showcase?.moving || view.finishingLevel || celebration);
   const playable = () =>
@@ -382,18 +423,19 @@ function bootstrap(): void {
     !purchase &&
     (engine.mode === GameMode.MainCampaign ? !engine.isNoMoreMoves : engine.calendarStatus === 'playing');
 
-  const openCalendar = () => {
-    const next = CALENDAR_LEVELS.find((level) => !engine.completedCalendars.has(level.index));
-    const latest = Array.from(engine.pausedDays.keys()).pop();
-    const index = engine.mode === GameMode.CalendarSingle ? engine.calendarIndex : (latest ?? next?.index ?? 1);
-    calendarPage = Math.floor((index - 1) / calendarsPerPage);
+  const openCalendar = (page = 0) => {
     drawerTab = 'calendar';
     drawerOpen = true;
+    calendarPage = page;
+    if (!trial()) void cup.refresh(page);
   };
 
   const trial = () => __GM_ENABLED__ && (preview || gm?.active);
   const leaveBoard = () => {
-    if (engine.mode === GameMode.CalendarSingle) engine.leaveCalendar();
+    if (engine.mode === GameMode.CalendarSingle) {
+      if (cup.run && !trial()) cup.leave();
+      engine.leaveCalendar();
+    }
     else if (!showTitle && run === 'playing' && !trial()) engine.restartFromCheckpoint(true);
     if (!trial()) run = 'idle';
     drawerOpen = false;
@@ -411,7 +453,7 @@ function bootstrap(): void {
       showToast('其他窗口已更新进度，请刷新后再玩', undefined, '#ffd085', 3, true);
       return false;
     }
-    const next = watched ? stamina(energy) : spendStamina(energy);
+    const next = watched || freeMain ? stamina(energy) : spendStamina(energy);
     if (!next) {
       const previous = { drawerOpen, drawerTab, board: engine.slots };
       drawerOpen = true;
@@ -429,35 +471,59 @@ function bootstrap(): void {
     return true;
   };
 
-  const enterDay = (index: number, hit: HitRegion2D, watched: boolean) => {
-    if (!CALENDAR_LEVELS[index - 1]) return;
-    if (engine.mode === GameMode.CalendarSingle && engine.calendarIndex === index && engine.calendarStatus === 'playing') {
-      drawerOpen = false;
+  const enterCup = async () => {
+    if (trial() || cup.busy) return;
+    if (!saveSlot.isCurrent()) {
+      showToast('其他窗口已更新进度，请刷新后再玩', undefined, '#ffd085', 3, true);
       return;
     }
-    const abandoning = run === 'playing' && !showTitle && !trial();
-    if (!payForPlay(hit, watched)) return;
-    if (engine.mode === GameMode.CalendarSingle) engine.leaveCalendar();
-    else if (abandoning) engine.restartFromCheckpoint(true);
+    const entry = await cup.enter();
+    if (!entry) {
+      if (!drawerOpen || !cup.error) openCalendar();
+      return;
+    }
+    run = 'idle';
     drawerOpen = showTitle = false;
     dayResult = '';
-    engine.startCalendarLevel(index);
+    replayRound(engine, entry);
+    if (entry.failed) engine.calendarStatus = 'lost_moves';
     syncAll();
     persist();
   };
 
-  const openDay = (index: number) => {
-    if (!CALENDAR_LEVELS[index - 1]) return;
-    day = index;
-    calendarPage = Math.floor((day - 1) / calendarsPerPage);
+  const cupRescue = async (choice: Rescue) => {
+    if (trial() || !cup.run || cup.used || cup.busy) return;
+    if (!saveSlot.isCurrent()) {
+      showToast('其他窗口已更新进度，请刷新后再玩', undefined, '#ffd085', 3, true);
+      return;
+    }
+    const board = engine.slots, previous = { drawerOpen, drawerTab };
+    const ticket = await cup.begin(choice);
+    if (!ticket && cup.error) showToast(cup.error, undefined, '#ffd085', 2.5, true);
+    if (!ticket || engine.slots !== board || !cup.run) return;
+    cup.choice = choice;
+    drawerTab = 'energy';
     drawerOpen = true;
-    drawerTab = 'day';
+    offer.request(async ok => {
+      cup.choice = undefined;
+      drawerOpen = previous.drawerOpen;
+      drawerTab = previous.drawerTab;
+      if (!ok || engine.slots !== board || !saveSlot.isCurrent()) return;
+      const entry = await cup.claim(choice, ticket);
+      if (!entry && cup.error) showToast(cup.error, undefined, '#ffd085', 2.5, true);
+      if (!entry || engine.slots !== board) return;
+      replayRound(engine, entry);
+      drawerOpen = false;
+      syncAll();
+      persist();
+      showToast(choice === 'revive' ? '再加 5 步，翻盘就看这手！' : '重新出发，这次一定更稳！');
+    });
   };
 
   if (interrupted && !trial()) {
-    if (typeof interrupted === 'number') openDay(interrupted);
+    // Old calendar attempts were retired. A tournament has its own server checkpoint.
     persist();
-    if (!saveSlot.notice) showToast('上局中途退出，挑战失败，请重新开始', undefined, '#ffd085', 3, true);
+    if (interrupted === 'main' && !saveSlot.notice) showToast('上局中途退出，挑战失败，请重新开始', undefined, '#ffd085', 3, true);
   }
 
   const requestHint = () => {
@@ -517,10 +583,24 @@ function bootstrap(): void {
     activeHint = null;
     view.setHintSlots(null);
     view.preview?.setGoals(null);
-    journalReceipt = '';
+
     idleTime = 0;
     controls = makeControls();
     syncAll();
+  };
+
+  const rate = async (level: number, vote: Vote) => {
+    if (trial() || voting.has(level) || opinions.get(level)?.mine === vote) return;
+    voting.add(level);
+    try {
+      const data = await cup.opinion(level, vote);
+      opinions.set(level, data);
+      if (celebration?.level === level) celebration.vote = data.mine;
+      plat.vibrate('light');
+    } catch {
+      if (celebration?.level === level || current.playerLevel === level && current.isNoMoreMoves)
+        showToast('评价未送达，请稍后再试', undefined, '#ffd085', 2, true);
+    } finally { voting.delete(level); }
   };
 
   const runButton = (hit: HitRegion2D, watched = false): void => {
@@ -529,7 +609,7 @@ function bootstrap(): void {
       if (hit.id === 'watch') void offer.watch();
       return;
     }
-    if (videoStatus === 'playing') return;
+    if (videoStatus === 'playing' || cup.busy && (cup.run || drawerTab === 'calendar' && drawerOpen)) return;
     if (purchase) {
       const buy = purchase;
       if (hit.id === 'buy_tool' && hit.payload === buy) {
@@ -630,8 +710,13 @@ function bootstrap(): void {
         syncAll();
         persist();
         return;
+      case 'rate_easy':
+      case 'rate_hard':
+        if (!showTitle && !drawerOpen && current.mode === GameMode.MainCampaign && current.isNoMoreMoves)
+          void rate(current.playerLevel, hit.id === 'rate_easy' ? 'easy' : 'hard');
+        return;
       case 'title_start_calendar':
-        enterDay(engine.calendarIndex || 1, hit, watched);
+        openCalendar();
         return;
       case 'go_lobby':
       case 'switch_main':
@@ -642,26 +727,6 @@ function bootstrap(): void {
         drawerTab = 'settings';
         persist();
         return;
-      case 'open_journal':
-        journalReceipt = '';
-        journalPage = Math.floor((journal.highest - 1) / PAGE_SIZE);
-        drawerTab = 'journal';
-        drawerOpen = true;
-        return;
-      case 'journal_page':
-        if (hit.payload >= 0 && hit.payload <= Math.floor(journal.highest / PAGE_SIZE)) journalPage = hit.payload;
-        return;
-      case 'collect_stamp': {
-        const reward = nextStamp(journal);
-        if (drawerOpen && drawerTab === 'journal' && collectStamp(journal, hit.payload, engine.boosterCounts)) {
-          journalReceipt = '已领取 ' + toolNames[reward.tool] + ' ×1';
-          audio.playSlotUnlock();
-          plat.vibrate('medium');
-          syncAll();
-          persist();
-        }
-        return;
-      }
       case 'buy_slot': {
         if (!drawerOpen || drawerTab !== 'slot' || !slotOffer || slotOffer.index !== hit.payload) return;
         const { index, price } = slotOffer;
@@ -675,13 +740,22 @@ function bootstrap(): void {
         }
         return;
       }
-      case 'open_drawer_cal': {
-        if (engine.mode === GameMode.CalendarSingle) persist();
-        const latest = showTitle && Array.from(engine.pausedDays.keys()).pop();
-        if (latest) openDay(latest);
-        else openCalendar();
+      case 'open_drawer_cal':
+      case 'cup_board':
+        openCalendar();
         return;
-      }
+      case 'cup_page':
+        openCalendar(hit.payload);
+        return;
+      case 'cup_enter':
+        if (drawerOpen && drawerTab === 'calendar' && (showTitle || cup.run)) void enterCup();
+        return;
+      case 'cup_restart':
+        void cupRescue('restart');
+        return;
+      case 'cup_revive':
+        void cupRescue('revive');
+        return;
       case 'close_drawer':
         drawerOpen = false;
         return;
@@ -690,18 +764,6 @@ function bootstrap(): void {
         if (hit.payload === 'campaign' && !GM) return;
         if (hit.payload === 'calendar') openCalendar();
         else drawerTab = hit.payload;
-        return;
-      case 'cal_page':
-        calendarPage = hit.payload;
-        return;
-      case 'back_calendar':
-        drawerTab = 'calendar';
-        return;
-      case 'pick_calendar':
-        openDay(hit.payload);
-        return;
-      case 'enter_day':
-        if (drawerOpen && drawerTab === 'day' && hit.payload === day) enterDay(day, hit, watched);
         return;
       case 'booster':
         useTool(hit.payload as BoosterType);
@@ -737,6 +799,7 @@ function bootstrap(): void {
         return;
       case 'btn_restart':
       case 'btn_checkpoint_retry':
+        if (cup.run && !trial()) { void cupRescue('restart'); return; }
         if (showTitle || (!drawerOpen && !engine.isNoMoreMoves && engine.calendarStatus === 'playing') ||
             !payForPlay(hit, watched)) return;
         drawerOpen = false;
@@ -745,17 +808,16 @@ function bootstrap(): void {
         persist();
         return;
       case 'cal_revive':
+        if (cup.run && !trial()) { void cupRescue('revive'); return; }
         if (payForPlay(hit, watched, () => engine.reviveCalendarLevel())) {
           syncAll();
           persist();
         }
         return;
-      case 'cal_next': {
-        const next = nextChallenge(engine.calendarIndex, engine.completedCalendars);
-        if (next) openDay(next);
+      case 'cal_next':
+        if (!trial() && cup.run && engine.calendarStatus === 'won' && cup.round < ROUNDS) void enterCup();
         else openCalendar();
         return;
-      }
       case 'btn_vibe':
         VIBE.on = !VIBE.on;
         if (VIBE.on) plat.vibrate('light');
@@ -836,13 +898,20 @@ function bootstrap(): void {
   };
   plat.onPointer((type, pt) => {
     if (staging()) {
-      if (type === 'down') skipCelebration();
+      if (type === 'down') {
+        const vote = celebration && celebrationVoteAt(pt.x, pt.y, cssW, cssH, celebration);
+        if (celebration && vote) {
+          audio.playButton();
+          void rate(celebration.level, vote);
+        } else skipCelebration();
+      }
       if (controls.busy) cancelInput();
       return;
     }
     if (type === 'down') {
       if (controls.busy || view.showcase?.interacting || dealKeyDown || (pt.raw?.button != null && pt.raw.button !== 0)) return;
       audio.unlock();
+      greeting = undefined;
       idleTime = 0;
     } else if (!controls.busy && !view.showcase?.interacting) return;
     if (type === 'down' && pt.raw?.pointerId != null) {
@@ -864,6 +933,7 @@ function bootstrap(): void {
       return;
     }
     if (videoStatus === 'playing') return;
+    if (type === 'down') greeting = undefined;
     if (controls.busy || view.showcase?.interacting || (dealKeyDown && code !== 'Space')) {
       if (type === 'down' && code === 'Escape') cancelInput();
       return;
@@ -877,7 +947,7 @@ function bootstrap(): void {
       else drawerOpen = false;
       return;
     }
-    if (showTitle) return;
+    if (showTitle || cup.busy && cup.run) return;
     if (purchase) {
       if (type === 'down' && code === 'Escape') purchase = BoosterType.None;
       return;
@@ -908,6 +978,7 @@ function bootstrap(): void {
     }
     if (type !== 'down' || !playable()) return;
     audio.unlock();
+    if (cup.run && !trial() && code !== 'KeyR' && code !== 'Escape') return;
     if (code === 'KeyH' && engine.activeBooster === BoosterType.None) {
       requestHint();
     } else if (code === 'KeyZ' && engine.mode === GameMode.CalendarSingle) {
@@ -940,6 +1011,7 @@ function bootstrap(): void {
     getState: () => ({
       energy: stamina(energy),
       offer: offer.phase,
+      greeting, cup: cup.data, cupBusy: cup.busy, cupError: cup.error,
       showTitle,
       drawerOpen,
       drawerTab,
@@ -1030,6 +1102,7 @@ function bootstrap(): void {
     if (suspended) return;
     suspended = true;
     audio.setVisible(false);
+    if (cup.run) void cup.save();
     cancelInput();
     persist();
   };
@@ -1080,7 +1153,11 @@ function bootstrap(): void {
       if (celebration.age >= CELEBRATION_SECONDS) celebration = undefined;
     }
     if (!showTitle && !drawerOpen && !purchase && !staging()) {
-      if (star && view.canTeachStar) starTime += dt;
+      if (greeting && view.isReady() && !boot && !toast) {
+        greeting.age += Math.min(0.1, elapsed);
+        if (greeting.age >= 2.65) greeting = undefined;
+      }
+      if (!greeting && star && view.canTeachStar) starTime += dt;
       const leaseBucket = lease ? Math.ceil(lease.rentTimeLeft / 10) : 0;
       const dayClock = engine.calendarTimerStarted ? Math.ceil(engine.timeLeft / 10) : 0;
       engine.tick(elapsed);
@@ -1110,7 +1187,7 @@ function bootstrap(): void {
         const delay = hintCfg.idleDelaySecondsByLevel[idx] ?? 6;
         idleTime += dt;
         const lastAutoLevel = current.mode === GameMode.MainCampaign ? 2 : hintCfg.idleDelaySecondsByLevel.length;
-        if (idleTime >= delay && level <= lastAutoLevel) {
+        if (!cup.run && idleTime >= (level <= lastAutoLevel ? delay : 9) && (level <= lastAutoLevel || engine.mode === GameMode.MainCampaign)) {
           const h = engine.getHint();
           idleTime = 0;
           if (h.kind !== 'none') {
@@ -1120,6 +1197,11 @@ function bootstrap(): void {
           }
         }
       }
+    }
+
+    if (!showTitle && !drawerOpen && !purchase && !staging() && !controls.busy && !star && !toast && !greeting) {
+      const tip = coach.take(current, idleTime, clock);
+      if (tip) showToast(tip[0], tip[1], tip[2] || '#ffe578', tip[3] !== undefined ? 0.95 : tip[1] ? 2.25 : 1.35, false, tip[3]);
     }
 
     if (toast) {
@@ -1143,7 +1225,11 @@ function bootstrap(): void {
     view.update(dt, { showTitle, drawerOpen, modalOpen, snap });
     audio.setTransitioning(!!view.showcase?.moving);
     view.render({
-      snap, celebration, star, starTime, energy: stamina(energy).points, offer,
+      snap, celebration, star: greeting ? null : star, starTime,
+      greeting: !staging() && !showTitle && !modalOpen && !drawerOpen && !toast ? greeting : undefined,
+      canVote: !trial() && snap.mode === GameMode.MainCampaign,
+      vote: opinions.get(snap.playerLevel)?.mine,
+      energy: freeMain ? undefined : stamina(energy).points, offer,
       muted: audio.muted, effects: audio.effects, scene: audio.scene,
       roomVolume: audio.roomVolume, roomStatus: audio.roomStatus,
       vibration: VIBE.on,
@@ -1153,7 +1239,8 @@ function bootstrap(): void {
       calendarPage,
       completedCalendars: engine.completedCalendars,
       pausedDays: engine.pausedDays,
-      journal, journalPage, journalReceipt, day, dayResult, slotOffer,
+      cup: !trial() && (cup.run || drawerTab === 'calendar') ? cup : undefined,
+      dayResult, slotOffer,
       ...(__GM_ENABLED__ && { gm }),
       saveNotice: __GM_ENABLED__ && (preview || gm?.active) ? '试玩模式 · 本次进度不保存' : saveSlot.notice,
       activeHint,

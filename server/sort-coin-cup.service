@@ -1,0 +1,24 @@
+[Unit]
+Description=Sort Coin daily leaderboard
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=sort-coin-cup
+StateDirectoryMode=0700
+Environment=CUP_DB=/var/lib/sort-coin-cup/cup.sqlite
+Environment=PORT=18754
+ExecStart=/usr/bin/node /srv/sort-coin-cup/cup-server.mjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

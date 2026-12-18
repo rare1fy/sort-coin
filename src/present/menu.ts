@@ -5,8 +5,9 @@ import { CALENDAR_LEVELS } from '../core/data/calendarLevels';
 import { CAMPAIGNS } from '../core/data/stagesData';
 import { GameMode, SingleLevelFailType, WinStreakRewardType, type EngineSnapshot } from '../core/types';
 import { getCurrentWinStreakReward } from '../core/progress';
-import { CALENDAR_GOLD, nextStamp, PAGE_SIZE, remainingLabel } from '../core/journal';
-import { toolNames } from './enamel/rack';
+
+import { cupAvatar } from './cupAvatar';
+import { cupSeat, toolNames } from './enamel/rack';
 import { HAS_DOM } from '../platform';
 import { colorOf, giltText } from './enamel/coins';
 import type { EnamelHud } from './enamel/hud';
@@ -14,7 +15,7 @@ import { button, cabinet, crest, stud, trimHeld } from './enamel/trim';
 import { menuBounds } from './enamel/layout';
 import type { LayoutMetrics, Render2DState } from './view2d';
 
-export type DrawerTab = 'energy' | 'settings' | 'ambience' | 'gm' | 'calendar' | 'day' | 'campaign' | 'retry' | 'help' | 'tools' | 'obstacles' | 'journal' | 'slot';
+export type DrawerTab = 'energy' | 'settings' | 'ambience' | 'gm' | 'calendar' | 'campaign' | 'retry' | 'help' | 'tools' | 'obstacles' | 'slot';
 export const GM =
   __GM_ENABLED__ && HAS_DOM && typeof location !== 'undefined' && new URLSearchParams(location.search).get('gm') === '1';
 export const calendarsPerPage = 20;
@@ -26,7 +27,7 @@ type Context = CanvasRenderingContext2D;
 type MenuState = Pick<
   Render2DState,
   'showTitle' | 'drawerOpen' | 'calendarPage' | 'completedCalendars' | 'pausedDays' | 'muted' | 'effects' | 'scene' | 'roomVolume' | 'roomStatus' | 'vibration'
-  | 'energy' | 'offer' | 'gm' | 'journal' | 'journalPage' | 'journalReceipt' | 'day' | 'slotOffer' | 'saveNotice'
+  | 'energy' | 'offer' | 'gm' | 'cup' | 'slotOffer' | 'saveNotice'
 > & { snap: EngineSnapshot };
 
 function dot(c: Context, x: number, y: number, r: number, fill: string | CanvasGradient) {
@@ -48,32 +49,77 @@ function resumeMark(c: Context, x: number, y: number) {
   c.fill();
 }
 
-function calendarIcon(c: Context, x: number, y: number, size: number) {
+// Draw the two handles and stem behind a fluted gold bowl. The die is
+// cached with the rest of the title; only the small orbit is animated.
+function cupIcon(c: Context, x: number, y: number, size: number) {
   c.save();
   c.translate(x, y);
-  c.scale(size / 28, size / 28);
-  c.lineCap = c.lineJoin = 'round';
-  c.lineWidth = 5;
-  c.strokeStyle = '#ac672f';
-  c.strokeRect(-10, -8, 20, 18);
-  c.fillStyle = '#fffaf0';
-  c.fillRect(-11, -8, 22, 19);
-  c.strokeStyle = '#dc4b22';
-  c.beginPath();
-  c.moveTo(-10, -8);
-  c.lineTo(10, -8);
-  c.stroke();
-  c.strokeStyle = ink;
-  c.lineWidth = 2.8;
-  c.beginPath();
-  for (const t of [-6, 6]) {
-    c.moveTo(t, -12);
-    c.lineTo(t, -8);
+  c.scale(size / 48, size / 48);
+  c.lineJoin = c.lineCap = 'round';
+  const gold = c.createLinearGradient(-16, 0, 16, 0);
+  gold.addColorStop(0, '#a7500a');
+  gold.addColorStop(0.18, '#ffb91a');
+  gold.addColorStop(0.35, '#ffffb3');
+  gold.addColorStop(0.6, '#ffd948');
+  gold.addColorStop(0.83, '#df7707');
+  gold.addColorStop(1, '#fff1a4');
+  for (const side of [-1, 1]) {
+    c.save();
+    c.scale(side, 1);
+    c.beginPath();
+    c.moveTo(11, -12);
+    c.bezierCurveTo(27, -19, 21, 2, 8, 2);
+    c.strokeStyle = '#572609';
+    c.lineWidth = 5.7;
+    c.stroke();
+    c.lineWidth = 3.8;
+    c.strokeStyle = '#ffbd25';
+    c.stroke();
+    c.strokeStyle = '#fff3a0';
+    c.lineWidth = 1.1;
+    c.stroke();
+    c.restore();
   }
-  c.moveTo(-5, 2);
-  c.lineTo(-1.5, 5.5);
-  c.lineTo(5, -1);
+  c.beginPath();
+  c.moveTo(-13, -16);
+  c.bezierCurveTo(-13, 4, -3, 4, -3, 8);
+  c.quadraticCurveTo(-3, 12, -9, 13);
+  c.lineTo(9, 13);
+  c.quadraticCurveTo(3, 12, 3, 8);
+  c.bezierCurveTo(3, 4, 13, 4, 13, -16);
+  c.closePath();
+  c.strokeStyle = '#763206';
+  c.lineWidth = 2.4;
   c.stroke();
+  c.fillStyle = gold;
+  c.fill();
+  c.beginPath();
+  c.moveTo(-13, -16);
+  c.lineTo(13, -16);
+  c.lineWidth = 4;
+  c.strokeStyle = '#ffb821';
+  c.stroke();
+  c.translate(0, -1);
+  c.lineWidth = 2;
+  c.strokeStyle = '#fffbb8';
+  c.stroke();
+  c.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = i * Math.PI / 5, r = i % 2 ? 2.78 : 6.3;
+    c.lineTo(r * Math.sin(a), -5 - r * Math.cos(a));
+  }
+  c.closePath();
+  c.lineWidth = 1.1;
+  c.strokeStyle = '#fff7aa';
+  c.stroke();
+  c.fillStyle = '#df4217';
+  c.fill();
+  c.fillStyle = '#763206';
+  c.fillRect(-11, 14, 22, 6);
+  c.fillStyle = '#f8a523';
+  c.fillRect(-11, 14, 22, 2);
+  c.fillStyle = '#ffef91';
+  c.fillRect(-6, 16, 12, 3);
   c.restore();
 }
 
@@ -103,9 +149,6 @@ function wordmark(p: Paint, cx: number, cy: number, size: number) {
     c.strokeStyle = '#8d4017';
     c.lineWidth = 0.096 * size;
     c.strokeText(name[i], 0, 0.052 * size);
-    c.strokeStyle = '#fff6d2';
-    c.lineWidth = 0.021 * size;
-    c.strokeText(name[i], 0, 0);
     c.fillStyle = light;
     c.fillText(name[i], 0, 0);
     c.restore();
@@ -120,7 +163,7 @@ function wordmark(p: Paint, cx: number, cy: number, size: number) {
 }
 
 export function drawLobby(p: Paint, L: LayoutMetrics, st: Render2DState, after: number, on: boolean) {
-  const { W, dealCx, dealCy, dealW, dealH, dockY, dockCardSize: s } = L;
+  const { W, dealCx, dealCy, dealW, dealH } = L;
   const cx = W / 2,
     room = L.trayY - after;
   const showTip = room >= 64;
@@ -132,54 +175,35 @@ export function drawLobby(p: Paint, L: LayoutMetrics, st: Render2DState, after: 
     : '集齐 10 枚同色硬币，合成升级');
   if (showTip) p.text(tip, cx, after + room * 0.81, Math.min(16, W * 0.04, room * 0.19), ivory, W * 0.88);
   if (on) p.hit('title_start_main', dealCx - dealW * 0.54, dealCy - dealH * 0.58, dealW * 1.08, dealH * 1.16);
-  const h = Math.min(54, s * 0.82),
-    y = dockY + (s - h) * 0.5;
-  const w = Math.min(W * 0.54, h * 4.5);
-  const other = Math.min(W * 0.335, h * 2.93);
-  const x = cx - (w + other + 12) / 2;
-  // A tear-off calendar mounted on a lacquered key with an inset day counter.
+  const debug = __GM_ENABLED__ && GM;
+  const { x, y, w, h, other } = cupSeat(L, debug);
   const c = p.c;
   button(c, x, y, w, h, 'jade');
   c.save();
-  c.translate(x + w * 0.122, y + h * 0.45);
-  c.rotate(-0.15);
-  calendarIcon(c, 0, 0, Math.min(h * 0.84, w * 0.204));
-  c.restore();
-  giltText(c, st.pausedDays.size ? '继续日历' : '日历挑战', x + w * 0.432, y + h * 0.506, h * 0.386, p.font, w * 0.4);
-  const progress = st.completedCalendars.size + '/' + CALENDAR_LEVELS.length;
-  c.save();
-  c.translate(x + w * 0.8, y + h * 0.497);
-  const hw = w * 0.142, hh = h * 0.252;
-  const edge = c.createLinearGradient(0, -hh, 0, hh);
-  edge.addColorStop(0, '#002624');
-  edge.addColorStop(1, '#8fc2a3');
+  if (trimHeld(c, x, y, w, h)) c.translate(0, 2.5);
+  const cy = y + h * 0.5;
+  cupIcon(c, x + w * (debug ? 0.2 : 0.155), cy - h * 0.03, Math.min(h * 0.99, w * 0.252));
+  giltText(c, '锦标赛', x + w * (debug ? 0.565 : 0.416), cy,
+    Math.min(h * 0.46, w * (debug ? 0.135 : 0.096)), p.font, w * (debug ? 0.43 : 0.3));
+  if (!debug) {
+    c.fillStyle = '#dfbb6b';
+    c.fillRect(x + w * 0.612, cy - h * 0.199, 1.15, h * 0.398);
+    p.text('每日十关', x + w * 0.759, cy, h * 0.3, '#ffe699', w * 0.24);
+  }
+  const arrow = x + w * (debug ? 0.865 : 0.91);
+  c.lineWidth = h * 0.056;
+  c.lineCap = c.lineJoin = 'round';
+  c.strokeStyle = '#ffe699';
   c.beginPath();
-  c.arc(hw - hh, 0, hh, -Math.PI / 2, Math.PI / 2);
-  c.arc(-hw + hh, 0, hh, Math.PI / 2, Math.PI * 1.5);
-  c.closePath();
-  c.fillStyle = '#042f2b';
-  c.fill();
-  c.strokeStyle = edge;
-  c.lineWidth = 1.3;
+  c.moveTo(arrow - h * 0.04, cy - h * 0.106);
+  c.lineTo(arrow + h * 0.058, cy);
+  c.lineTo(arrow - h * 0.04, cy + h * 0.106);
   c.stroke();
-  p.text(progress, 0, 0, h * 0.31, '#ffdc7f', w * 0.243);
   c.restore();
   if (on) p.hit('open_drawer_cal', x, y, w, h);
-  if (__GM_ENABLED__ && GM) {
-    p.choice(x + w + 12, y, other, h, '调试选关', true);
-    if (on) p.hit('open_drawer_camp', x + w + 12, y, other, h);
-  } else {
-    const bx = x + w + 12, cy = y + h / 2;
-    button(c, bx, y, other, h, 'ivory');
-    const r = Math.min(h * 0.23, other * 0.1);
-    medal(p, bx + other * 0.204, cy, r, st.journal.highest, true);
-    p.text('藏币册', bx + other * 0.605, cy, h * 0.39, ink, other * 0.54);
-    if (nextStamp(st.journal).ready) {
-      dot(c, bx + other - 7, y + 6, 10, gold);
-      dot(c, bx + other - 7, y + 6, 8.5, '#ce2711');
-      p.text('!', bx + other - 7, y + 6, 14, ivory);
-    }
-    if (on) p.hit('open_journal', bx, y, other, h);
+  if (debug) {
+    p.choice(x + w + 14, y, other, h, '调试选关', true);
+    if (on) p.hit('open_drawer_camp', x + w + 14, y, other, h);
   }
 }
 
@@ -325,78 +349,6 @@ function symbol(c: Context, x: number, y: number, vibration: boolean) {
   c.restore();
 }
 
-// Brass bindings and a turned corner distinguish the calendar leaves from
-// the cabinet controls. All days on the same page share the paper gradients.
-function calendarLeaf(p: Paint, w: number, h: number) {
-  const c = p.c;
-  const sheet = (light: string, mid: string, edge: string) => {
-    const g = c.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, light);
-    g.addColorStop(0.7, mid);
-    g.addColorStop(1, edge);
-    return g;
-  };
-  const ivoryPage = sheet('#fffef5', '#fff0ca', '#ffdca0');
-  const jadePage = sheet('#20897b', '#0e5c52', '#0c3c3c');
-  const wire = sheet('#ffefa4', '#e2831e', '#f5b239');
-  const fold = Math.min(11, h * 0.21);
-  const radius = Math.min(8, h * 0.16);
-  return (x: number, y: number, idx: number, done: boolean, paused: boolean) => {
-    c.save();
-    c.translate(x, y);
-    c.lineJoin = c.lineCap = 'round';
-    c.beginPath();
-    c.moveTo(radius, 2);
-    c.arcTo(w, 2, w, h, radius);
-    c.lineTo(w, h - fold);
-    c.lineTo(w - fold, h);
-    c.arcTo(0, h, 0, 2, radius);
-    c.arcTo(0, 2, radius, 2, radius);
-    c.closePath();
-    c.lineWidth = 3;
-    c.strokeStyle = '#512814';
-    c.stroke();
-    c.lineWidth = 1.6;
-    c.strokeStyle = '#ffd87a';
-    c.stroke();
-    c.fillStyle = done ? jadePage : ivoryPage;
-    c.fill();
-    c.fillStyle = done ? '#d9ffab' : '#eaab49';
-    c.beginPath();
-    c.moveTo(w - fold, h);
-    c.lineTo(w - fold, h - fold);
-    c.lineTo(w, h - fold);
-    c.fill();
-    c.fillStyle = done ? '#93ecd84d' : '#e1743759';
-    c.fillRect(2, h * 0.245, w - 4, 1);
-    for (const dx of [0.25 * w, 0.75 * w]) {
-      dot(c, dx, 6, 3.5, '#653d1e');
-      c.beginPath();
-      c.moveTo(dx, 0);
-      c.lineTo(dx, 6);
-      c.strokeStyle = '#60391b';
-      c.lineWidth = 5;
-      c.stroke();
-      c.strokeStyle = wire;
-      c.lineWidth = 3.4;
-      c.stroke();
-    }
-    const size = Math.min(22, h * 0.45, w * 0.36);
-    p.text(String(idx), w / 2, h * 0.61, size, done ? ivory : '#71351e');
-    if (done) {
-      c.strokeStyle = '#b2ffbd';
-      c.lineWidth = 2.2;
-      c.beginPath();
-      c.moveTo(w - 14, h * 0.41);
-      c.lineTo(w - 11, h * 0.41 + 3);
-      c.lineTo(w - 6, h * 0.41 - 3);
-      c.stroke();
-    }
-    if (paused) resumeMark(c, 6, h * 0.42);
-    c.restore();
-  };
-}
-
 function primary(p: Paint, x: number, y: number, w: number, h: number, label: string, resume = false) {
   button(p.c, x, y, w, h, 'red');
   const size = Math.min(22, h * 0.45);
@@ -467,16 +419,13 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   const calendar = tab === 'calendar',
     debug = __GM_ENABLED__ && tab === 'campaign',
     retry = tab === 'retry',
-    day = tab === 'day',
-    journal = tab === 'journal',
     slot = tab === 'slot';
   const c = p.c;
-  const height = tab === 'energy' ? 346 : tab === 'ambience' ? 498 : __GM_ENABLED__ && tab === 'gm' ? (gm?.active ? 526 : 490) : help ? 464 : calendar ? 470 : debug ? 456 : retry ? 274 : day ? 358 :
-    journal ? 450 : slot ? 302 : (st.showTitle ? 388 : 452) + (gm ? 52 : 0);
+  const height = tab === 'energy' ? 346 : tab === 'ambience' ? 498 : __GM_ENABLED__ && tab === 'gm' ? (gm?.active ? 526 : 490) : help ? 464 : calendar ? 500 : debug ? 456 : retry ? 274 : slot ? 302 : (st.showTitle ? 388 : 452) + (gm ? 52 : 0);
   const bounds = menuBounds(L, height);
   const { x, w } = bounds;
   // Only the date grid and instructions have flexible row spacing.
-  const h = calendar ? Math.max(bounds.h, height * 0.88) : height;
+  const h = height;
   const cx = L.W / 2,
     cy = bounds.y + bounds.h / 2,
     y = cy - h / 2;
@@ -495,11 +444,11 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
   c.translate(-cx, -cy);
   hit('drawer_noop', x, y, w, h);
   cabinet(c, x, y, w, h, true);
-  const title = tab === 'energy' ? (st.offer?.phase === 'promo' ? '游戏推荐' : '体力用完了')
-    : tab === 'ambience' ? '环境音' : __GM_ENABLED__ && tab === 'gm' ? 'GM 验收' : day ? '日历 ' + st.day : journal ? '藏币册' : slot ? '提前开槽' : help
+  const title = tab === 'energy' ? (st.offer?.phase === 'promo' ? '推广广告' : st.cup?.choice ? '锦标赛加赛' : '体力用完了')
+    : tab === 'ambience' ? '环境音' : __GM_ENABLED__ && tab === 'gm' ? 'GM 验收' : slot ? '提前开槽' : help
     ? '玩法说明'
     : calendar
-      ? '日历挑战'
+      ? '锦标赛'
       : debug
         ? '调试选关'
         : retry
@@ -509,9 +458,9 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
             : '已暂停';
   const bannerW = Math.min(220, w - 106);
   const typeSize = Math.min(25, bannerW * 0.13);
-  crest(c, cx, y + 28, bannerW, 48);
-  giltText(c, title, cx, y + 28, typeSize, p.font, bannerW * 0.59);
-  for (const d of [-1, 1]) p.sparkle(cx + d * (title.length * typeSize * 0.5 + 11), y + 28, 4);
+  crest(c, cx, y + 7, bannerW, 48);
+  giltText(c, title, cx, y + 7, typeSize, p.font, bannerW * 0.59);
+  for (const d of [-1, 1]) p.sparkle(cx + d * (title.length * typeSize * 0.5 + 11), y + 7, 4);
   const closeX = x + w - 33;
   stud(c, closeX, y + 33, 16, 'ivory');
   c.lineWidth = 3.3;
@@ -550,12 +499,12 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
       }
       p.text('还剩 ' + Math.ceil(PROMO_SECONDS - seconds) + ' 秒', cx, y + 252, 14, ivory, width);
     } else {
-      p.text('每天零点恢复 3 点体力', cx, y + 100, 20, ivory, width);
-      p.text(configured ? '看完一段广告即可继续本次操作' : '看完 6 秒游戏推荐即可继续本次操作', cx, y + 137, 15, gold, width);
+      p.text(st.cup?.choice ? (st.cup.choice === 'restart' ? '重开本关，保留之前的成绩' : '保留盘面，再加 5 步') : '每天零点恢复 3 点体力', cx, y + 100, 20, ivory, width);
+      p.text(st.cup?.choice ? '今天仅一次，重开和续命共用' : configured ? '看完广告即可继续' : '看完 6 秒推广广告即可继续', cx, y + 137, 15, gold, width);
       if (phase === 'error' || phase === 'cancelled')
         p.text(phase === 'error' ? '广告暂时无法播放' : '广告未播完，请重试', cx, y + 171, 14, '#ffb59a', width);
       const watching = phase === 'video';
-      primary(p, left, y + 200, width, 50, watching ? '广告加载中' : configured ? '看广告继续' : '观看游戏推荐');
+      primary(p, left, y + 200, width, 50, watching ? '广告加载中' : configured ? '看广告继续' : '看 6 秒推广广告');
       if (!watching) hit('watch', left, y + 200, width, 50);
     }
     if (phase !== 'video') {
@@ -580,7 +529,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     action(gm.active ? 'gm_return' : 'gm_copy', gm.active ? '退出试玩' : '复制原档试玩', left + half + gap, 101, half);
     p.text('试玩不写入原档，刷新后自动恢复', cx, y + 165, 14, gold, width);
     action('gm_main', '主线选关', left, 189, half, !gm.calendar);
-    action('gm_calendar', '日历选关', left + half + gap, 189, half, gm.calendar);
+    action('gm_calendar', '赛题选关', left + half + gap, 189, half, gm.calendar);
     const cell = Math.min(52, (width - 78) / 4);
     for (const [i, step] of [-10, -1, 1, 10].entries()) {
       const bx = i < 2 ? left + (cell + 5) * i : left + width - cell - (cell + 5) * (3 - i);
@@ -592,7 +541,7 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
       c.restore();
     }
     p.text(String(gm.level), cx, y + 263, 23, ivory, width - 4 * cell - 18);
-    primary(p, left, y + 295, width, 46, gm.calendar ? '试玩日历 ' + gm.level : '试玩第 ' + gm.level + ' 关');
+    primary(p, left, y + 295, width, 46, gm.calendar ? '试玩赛题 ' + gm.level : '试玩第 ' + gm.level + ' 关');
     hit('gm_jump', left, y + 295, width, 46);
     if (gm.active) {
       action('gm_gold', '金币 +1000', left, 357, half);
@@ -605,35 +554,6 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     p.choice(left, y + h - 65, width, 42, gm.active ? '继续试玩' : '返回设置', gm.active);
     if (gm.active) hit('close_drawer', left, y + h - 65, width, 42);
     else hit('drawer_tab', left, y + 425, width, 42, 'settings');
-  } else if (journal) {
-    const book = st.journal;
-    const page = st.journalPage;
-    const start = page * PAGE_SIZE;
-    const last = Math.floor(book.highest / PAGE_SIZE);
-    const stamp = nextStamp(book);
-    p.text('已收集 ' + book.highest + ' 种硬币', cx, y + 80, 18, gold);
-    const cell = width / 5;
-    for (let i = 0; i < PAGE_SIZE; i++) {
-      const tier = start + i + 1;
-      medal(p, left + (i % 5 + 0.5) * cell, y + 125 + 56 * Math.floor(i / 5), Math.min(23, cell * 0.408),
-        tier, tier <= book.highest);
-    }
-    const py = y + 292;
-    p.text((start + 1) + ' – ' + (start + PAGE_SIZE) + ' 号', cx, py, 15, ivory, width - 152);
-    for (const d of [-1, 1]) {
-      if (page + d < 0 || page + d > last) continue;
-      const bx = d < 0 ? left : left + width - 72;
-      p.choice(bx, py - 16, 72, 32, d < 0 ? '上一页' : '下一页', false);
-      hit('journal_page', bx, py - 21, 72, 42, page + d);
-    }
-    c.fillStyle = '#c3985c';
-    c.fillRect(left, y + 320, width, 1);
-    const prize = toolNames[stamp.tool] + ' ×1';
-    p.text(st.journalReceipt || (stamp.ready ? '集齐 ' + stamp.target + ' 种硬币' : '合出 ' + stamp.target + ' 号币可领 ' + prize),
-      cx, y + 347, 16, gold, width);
-    primary(p, left, y + h - 78, width, 50, stamp.ready ? '领取' + prize : st.showTitle ? '去合成' : '继续游戏');
-    hit(stamp.ready ? 'collect_stamp' : st.showTitle ? 'title_start_main' : 'close_drawer',
-      left, y + h - 78, width, 50, stamp.ready ? stamp.target : undefined);
   } else if (slot && st.slotOffer) {
     const { index, price } = st.slotOffer;
     const freeAt = st.snap.slots[index].openAtPlayerLevel;
@@ -650,28 +570,6 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
       p.choice(cx + 6, y + 222, half, 50, '确认开启', true);
       hit('buy_slot', cx + 6, y + 222, half, 50, index);
     }
-  } else if (day) {
-    const level = CALENDAR_LEVELS[st.day - 1];
-    const run = st.pausedDays.get(st.day);
-    const timed = level.failType === SingleLevelFailType.Time;
-    const best = st.journal.best[st.day];
-    const done = st.completedCalendars.has(st.day);
-    const limit = remainingLabel(st.day, timed ? level.timeLeft : level.movesLeft);
-    const leftInRun = run && remainingLabel(st.day, timed ? Math.ceil(run.seconds) : run.moves);
-    const sets = level.board.slots.flat().reduce((sum, pack) => sum + pack[3], 0) / 10;
-    p.text((timed ? '限时  ' : '限步  ') + limit + '    ·    收齐 ' + sets + ' 组', cx, y + 88, 20, ivory, width);
-    p.text('同色凑满 10 枚收走，清空全部硬币', cx, y + 120, 15, ivory, width);
-    p.text(run ? '上次剩余 ' + leftInRun + (run.revived ? ' · 已续关' : '') :
-      timed ? '开始操作后计时，每局可续关一次' : '移动一次算一步，每局可续关一次', cx, y + 150, 15, gold, width);
-    p.text(!done ? '首次通关奖励  +' + CALENDAR_GOLD + ' 金币' :
-      best !== undefined ? '个人最佳   剩余 ' + remainingLabel(st.day, best) : '已通关 · 不续关可留下个人纪录',
-      cx, y + 193, 17, '#aaffcf', width);
-    const sameDay = st.snap.mode === GameMode.CalendarSingle && st.day === st.snap.calendarIndex && st.snap.calendarStatus === 'playing';
-    const price = '体力 -1  (' + (st.energy ?? STAMINA_MAX) + '/' + STAMINA_MAX + ')';
-    primary(p, left, y + 224, width, 50, sameDay ? '继续挑战' : (done ? '再玩一次' : '开始挑战') + ' · ' + price);
-    hit('enter_day', left, y + 224, width, 50, st.day);
-    p.choice(left, y + 286, width, 44, '返回日历', false);
-    hit('back_calendar', left, y + 286, width, 44);
   } else if (help) {
     const daily = st.snap.mode === GameMode.CalendarSingle;
     const topics = [['help','玩法'], ['tools','道具'], ['obstacles','机关']];
@@ -725,8 +623,8 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
       const rows = [
         ['移动', '拖到同号币或空槽，也可依次点选两槽'],
         daily ? ['收集', '凑齐 10 枚，清空所有硬币即可过关'] : ['目标', '同色凑齐 10 枚合成，收集顶部目标币'],
-        daily ? ['挑战', '续关仍有首通奖励，但不计个人纪录'] : ['发币', '连续合成可获奖励，发币会中断连胜'],
-        daily ? ['暂停', '点齿轮暂停，回首页会保留当前盘面'] : ['收藏', '每集齐 3 种硬币，可在藏币册领道具'],
+        daily ? ['挑战', '不可用道具，重开与续命共用一次广告机会'] : ['发币', '连续合成可获奖励，发币会中断连胜'],
+        daily ? ['暂停', '点齿轮暂停，回首页会保留当前盘面'] : ['解围', '优先腾出一个空槽，再发币更稳'],
       ];
       const gap = (h - 281) / 4;
       rows.forEach(([name, desc], i) => {
@@ -737,12 +635,12 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
       c.restore();
     } else {
       const details = tab === 'tools' ? [
-        ['锤碎', '主线清空一槽，日历收齐最前方同号币'],
+        ['锤碎', '清空一槽，给其他币腾出位置'],
         ['洗牌', '重新整理盘面，为合成腾出空间'],
         ['自由移', '选一组可见币，移到有空位的槽里'],
         ['反转', '把同槽前排可见的硬币前后对调'],
         ['租槽', '主线借槽 60 秒，到期清空后关闭'],
-        ['撤销', '日历退回上一步，时间和道具不返还'],
+        ['锦标赛', '只靠走步闯关，不能用道具或撤销'],
       ] : [
         ['星星币', '叠到数字币上，就会变成相同号码'],
         ['问号', '移走前面的硬币，露出隐藏的号码'],
@@ -763,44 +661,75 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     primary(p, left, y + h - 66, width, 44, '知道了');
     hit('drawer_tab', left, y + h - 66, width, 44, 'settings');
   } else if (calendar) {
-    const total = CALENDAR_LEVELS.length;
-    const pages = Math.ceil(total / calendarsPerPage);
-    const page = Math.max(0, Math.min(st.calendarPage, pages - 1));
-    const count = '已完成  ' + st.completedCalendars.size + ' / ' + total;
-    if (st.pausedDays?.size) {
-      p.text(count, cx - width * 0.205, y + 73, 15, gold, width * 0.52);
-      p.text('可继续', cx + width * 0.28, y + 73, 14, gold);
-      resumeMark(c, cx + width * 0.28 - 31, y + 73);
-    } else p.text(count, cx, y + 73, 15, gold);
-    const gap = 9;
-    const cw = (width - 3 * gap) / 4,
-      ch = (h - 164 - 4 * gap) / 5;
-    const start = page * calendarsPerPage;
-    const leaf = calendarLeaf(p, cw, ch);
-    for (let i = 0; i < calendarsPerPage && i + start < total; i++) {
-      const idx = CALENDAR_LEVELS[start + i].index;
-      const bx = left + (i % 4) * (cw + gap),
-        by = y + 94 + Math.floor(i / 4) * (ch + gap);
-      const done = st.completedCalendars.has(idx);
-      const t = Math.max(0, Math.min(1, ((motion?.leaf ?? 1) - 0.017 * i) / 0.67));
-      const spring = 1 + (t - 1) ** 2 * (2.4 * (t - 1) + 1.4);
-      const held = trimHeld(c, bx, by, cw, ch);
+    const cup = st.cup;
+    const data = cup?.data;
+    const self = data?.me;
+    const entry = data?.entry;
+    const ended = !!entry && (entry.cleared >= 10 || entry.failed && entry.used);
+    const px = (f: number) => left + width * f;
+    const color = ['#ffdd77', '#e2f8ff', '#ffc492'];
+    const my = self ? '我的名次  ' + self.rank + '    ·    已过 ' + self.cleared + ' 关' :
+      data ? '今日已有 ' + data.count + ' 人参赛' : cup ? '正在获取今日榜单' : '试玩模式不参与排名';
+    p.text('每日十关  ·  北京时间零点换题', cx, y + 57, 16, gold, width);
+    p.text('过关多的领先，同关比步数，再比达成先后', cx, y + 82, 13, ivory, width);
+    p.key(left, y + 101, width, 37, 12, true);
+    p.text(my, cx, y + 120, 16, '#ffe6a2', width - 8);
+    const cols = [0.08, 0.4, 0.723, 0.907];
+    const avatarX = px(0.157) + 14, nameX = avatarX + 18, nameEnd = px(0.645);
+    const repaint = () => { if (cup) cup.revision++; };
+    ['名次','参赛者','过关','用步'].forEach((v,i) => p.text(v, px(cols[i]), y + 160, 14, gold));
+    for (const [i,r] of (data?.rows || []).entries()) {
+      const py = y + 192 + i * 33;
+      c.fillStyle = r.mine ? '#d5a24d51' : i % 2 ? '#ffffff0c' : '#092d2955';
+      c.fillRect(left, py - 15, width, 31);
+      const fg = r.mine ? '#fff194' : ivory;
+      p.text(String(r.rank), px(cols[0]), py, 16, color[r.rank-1] || fg, width * 0.14);
+      cupAvatar(c, avatarX, py, r, repaint);
       c.save();
-      c.translate(bx, by + (held ? 2 : 0));
-      c.scale(1, (0.61 + spring * 0.39) * (held ? 0.92 : 1));
-      leaf(0, 0, idx, done, !!st.pausedDays?.has(idx));
+      c.font = '700 ' + (width < 268 ? 14 : 15) + 'px ' + p.font;
+      c.textAlign = 'left';
+      c.fillStyle = fg;
+      const room = nameEnd - nameX - (r.mine ? 21 : 0);
+      const chars = Array.from(r.name);
+      let label = r.name;
+      while (chars.length && c.measureText(label).width > room) {
+        chars.pop();
+        label = chars.join('') + '…';
+      }
+      c.fillText(label, nameX, py + 0.5, room);
+      if (r.mine) {
+        const meX = nameX + c.measureText(label).width + 12;
+        dot(c, meX, py, 9, '#ffdf80');
+        p.text('我', meX, py, 12);
+      }
       c.restore();
-      hit('pick_calendar', bx, by, cw, ch, idx);
+      p.text(String(r.cleared), px(cols[2]), py, 16, fg);
+      p.text(String(r.moves), px(cols[3]), py, 16, fg);
     }
-    const py = y + h - 40;
-    p.text(page + 1 + ' / ' + pages, cx, py, 16, ivory);
-    for (const d of [-1, 1]) {
-      const next = page + d;
-      if (next < 0 || next >= pages) continue;
-      const bx = d < 0 ? left : left + width - 78;
-      p.choice(bx, py - 17, 78, 34, d < 0 ? '上一页' : '下一页', true);
-      hit('cal_page', bx, py - 21, 78, 42, next);
+    if (!data?.count) {
+      cupIcon(c, cx, y + 228, 68);
+      p.text(data ? '首席虚位以待！' : cup?.error || (cup ? '榜单加载中…' : '回到正式存档即可参赛'),
+        cx, y + 284, 17, ivory, width);
+      if (data) p.text('来拿下今天的第一个名次', cx, y + 312, 14, gold, width);
     }
+    if (data && data.pages > 1) {
+      for (const dir of [-1,1]) {
+        const next = data.page + dir;
+        if (next < 0 || next >= data.pages) continue;
+        const bx = dir < 0 ? left : left + width - 80;
+        p.choice(bx, y + 343, 80, 39, dir < 0 ? '上一页' : '下一页', false);
+        hit('cup_page', bx, y + 343, 80, 39, next);
+      }
+      p.text((data.page + 1) + ' / ' + data.pages, cx, y + 363, 15, ivory);
+    } else if (data?.count) p.text(self ? '今日参赛  ' + data.count + ' 人' : '上榜就看你了！', cx, y + 360, 15, gold, width);
+    p.text(cup?.error || (ended ? '今日成绩已上榜，明天再来！' :
+      entry?.used ? '今日重开与续命机会已使用' : '每天免费参赛一次，重开和续命共用一次广告机会'),
+      cx, y + 404, 14, cup?.error ? '#ffcf94' : ivory, width);
+    const label = !cup ? '返回' : cup.busy ? '正在同步…' : cup.error ? '刷新榜单' :
+      !st.showTitle ? '返回比赛' : ended ? '返回首页' : entry ? '继续第 ' + (entry.cleared + 1) + ' 关' : '免费参赛';
+    primary(p, left, y + 428, width, 52, label);
+    if (!cup?.busy) hit(!cup ? 'close_drawer' : cup.error ? 'cup_page' :
+      !st.showTitle || ended ? 'close_drawer' : 'cup_enter', left, y + 428, width, 52, 0);
   } else if (__GM_ENABLED__ && debug) {
     const list = Object.values(CAMPAIGNS);
     const gap = 8;
@@ -820,10 +749,12 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     });
   } else if (retry) {
     const daily = st.snap.mode === GameMode.CalendarSingle;
+    const ranked = daily && st.cup;
     p.text(daily ? '重新挑战本关？' : '回到最近的检查点？', cx, y + 91, 20, ivory, width);
-    p.text(daily ? '当前挑战进度将清空' : '当前盘面将重置，连胜中断', cx, y + 121, 15, gold, width);
-    primary(p, left, y + 153, width, 46, '确认重开' + ' · ' + '体力 -1  (' + (st.energy ?? STAMINA_MAX) + '/' + STAMINA_MAX + ')');
-    hit('btn_restart', left, y + 153, width, 46);
+    p.text(ranked ? '重开和续命共用一次机会' : daily ? '重置试玩盘面' : '当前盘面将重置，连胜中断', cx, y + 121, 15, gold, width);
+    primary(p, left, y + 153, width, 46, ranked ? ranked.used ? '今日机会已用完' : '看广告重开本关' :
+      st.energy === undefined || daily ? '确认重开' : '确认重开  ·  体力 -1  (' + st.energy + '/' + STAMINA_MAX + ')');
+    if (!ranked || !ranked.used) hit(ranked ? 'cup_restart' : 'btn_restart', left, y + 153, width, 46);
     p.choice(left, y + 210, width, 42, '取消', false);
     hit('drawer_tab', left, y + 210, width, 42, 'settings');
   } else {
@@ -847,17 +778,14 @@ export function drawMenu(p: Paint, L: LayoutMetrics, st: MenuState, blend: numbe
     hit('drawer_tab', left, y + 157, width, 50, 'ambience');
     const mainY = y + h - (st.showTitle ? 78 : 143);
     const half = (width - 12) / 2;
-    const stamp = nextStamp(st.journal);
-    p.choice(left, y + 218, half, 42, '玩法说明', false);
-    hit('drawer_tab', left, y + 218, half, 42, 'help');
-    p.choice(cx + 6, y + 218, half, 42, stamp.ready ? '藏币册 · 领奖' : '藏币册', stamp.ready);
-    hit('open_journal', cx + 6, y + 218, half, 42);
+    p.choice(left, y + 218, width, 42, '玩法说明', false);
+    hit('drawer_tab', left, y + 218, width, 42, 'help');
     const streak = st.snap.winStreak;
     const prize = getCurrentWinStreakReward(streak);
     const name = prize.type === WinStreakRewardType.RainbowCoin ? '星星币' :
       prize.type === WinStreakRewardType.HighTierCoin ? '高阶币' : '连胜奖励';
-    const info = st.showTitle ? '开局 1 体力，过关免费继续，每天零点恢复 3 点' : st.snap.mode === GameMode.CalendarSingle ?
-      '退出本局将按挑战失败处理' : '发币前再合成 ' + (prize.merges - streak.mergesCount) + ' 次可获' + name;
+    const info = st.showTitle ? (st.energy === undefined ? '主线过关直接继续，天天都有新比赛' : '开局 1 体力，过关免费继续，每天零点恢复 3 点') : st.snap.mode === GameMode.CalendarSingle ?
+      st.cup ? '退出后可从锦标赛入口继续本局' : '试玩不影响正式存档' : '发币前再合成 ' + (prize.merges - streak.mergesCount) + ' 次可获' + name;
     if (__GM_ENABLED__ && gm) {
       p.choice(left, y + 270, width, 42, gm.active ? 'GM 验收 · 试玩中' : 'GM 验收', gm.active);
       hit('gm_open', left, y + 270, width, 42);

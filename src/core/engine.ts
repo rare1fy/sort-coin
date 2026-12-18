@@ -1860,7 +1860,7 @@ export class PocketSortEngine {
       cleanWinsInRow: this.cleanWinsInRow,
       lossCount: this.lossCount,
       boardFullness,
-    }, this.mode === GameMode.MainCampaign ? this.getCurrentStage().opening?.pressure : 0);
+    }, this.mode === GameMode.MainCampaign ? this.getCurrentStage().dealPressure : 0);
     return {
       mode: this.mode,
       campaignId: this.campaignId,

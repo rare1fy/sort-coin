@@ -1,5 +1,6 @@
 // Campaign progression, goals, streaks and initial board snapshots.
 
+import { opening, type Opening } from './pressure';
 import { GAME_CONFIG } from './data/configData';
 import { CAMPAIGNS, SLOT_LAYOUT_PALETTE, type RawCampaignData, type RawStageEntry } from './data/stagesData';
 import { getBoardLastTier, getFirstOpenedTier } from './tierWindow';
@@ -35,32 +36,12 @@ export interface ResolvedStageData {
   slotTag?: readonly [number, number, number];
   hardDeal?: readonly [number, number];
   opening?: Opening;
+  dealPressure?: Opening['pressure'];
 }
-
-// Shorter goals for the first board. Keep the same stage/level indices for
-// existing saves, including the intermediate targets between checkpoints.
-type Opening = { tier: number; count: number; pressure: 0 | 1 | 2 };
-const opening: Opening[] = [
-  { tier: 4, count: 1, pressure: 0 },
-  { tier: 5, count: 1, pressure: 0 },
-  { tier: 5, count: 7, pressure: 2 },
-  { tier: 6, count: 1, pressure: 0 },
-  { tier: 6, count: 5, pressure: 2 },
-  { tier: 6, count: 7, pressure: 0 },
-  { tier: 7, count: 1, pressure: 1 },
-  { tier: 7, count: 5, pressure: 0 },
-  { tier: 7, count: 7, pressure: 0 },
-  { tier: 8, count: 1, pressure: 2 },
-  { tier: 8, count: 5, pressure: 0 },
-  { tier: 9, count: 1, pressure: 1 },
-  { tier: 9, count: 5, pressure: 0 },
-  { tier: 10, count: 1, pressure: 1 },
-  { tier: 10, count: 7, pressure: 0 },
-];
 
 // A new empty slot at selected milestones. Buying one early still
 // works and never takes an already opened slot away from a returning player.
-const freeAt = [1, 4, 8, 11, 13, 14, 17, 20, 26];
+const freeAt = [1, 5, 8, 11, 13, 14, 17, 20, 26];
 
 const LOOP_CYCLE_TIER_STEP = GAME_CONFIG.deal.tierWindow.boardStartTierShift; // 9
 
@@ -130,12 +111,16 @@ export function resolveStageData(campaignId: string, stageIndex: number): Resolv
     playerLevel,
     isRealCheckPoint: raw.cp === 1,
     targetCoinTier: previous?.tier ?? raw.tgt[1] + tierShift,
-    targetCoinCount: previous ? previous.count + (raw.cp ? 0 : 2) : raw.tgt[2],
+    // At nine, the next intermediate threshold is a full stack, never eleven.
+    targetCoinCount: previous ? Math.min(COINS_PER_SLOT_CAPACITY, previous.count + (raw.cp ? 0 : 2)) : raw.tgt[2],
     opening: plan,
-    maxGroupCountByDeal: raw.maxGrp,
+    // Every fifth late checkpoint uses mixed stacks even after a short streak.
+    // Automatic pressure relief on retries still wins in nextDealDifficulty.
+    dealPressure: plan?.pressure ?? (campaignId === 'full' && playerLevel % 5 === 0 ? 2 : undefined),
+    maxGroupCountByDeal: plan?.hiddenChance ? 1 : raw.maxGrp,
     slotsLayout,
     rainbow: raw.rainbow,
-    hidden: raw.hidden,
+    hidden: plan?.hiddenChance ? [plan.hiddenChance, 1, 2] : raw.hidden,
     tied: raw.tied,
     frozen: raw.frozen,
     box: raw.box,

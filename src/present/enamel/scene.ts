@@ -289,7 +289,7 @@ export class EnamelTable {
     if (this.rise) g = { ...g, y: g.y - this.rise };
     const L = this.L,
       pos = toolSeat(L, 3, 0, 0);
-    this.floor.uniforms.rack.value.set(L.W / 2, pos.y + this.dockShift, pos.x - L.W / 2, pos.s);
+    if (!g.cup) this.floor.uniforms.rack.value.set(L.W / 2, pos.y + this.dockShift, pos.x - L.W / 2, pos.s);
     this.floor.uniforms.plaque.value.set(L.W / 2, g.y, g.size * zoom, g.width);
     this.hardware.goals(g, zoom);
   }

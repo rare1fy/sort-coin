@@ -3,7 +3,7 @@ import { faceAnchor, guideCurve, paintGuide, shineGuide } from './guide';
 import { Grip, drawDropTarget, gripLift, type GripPose } from './grip';
 import { Feedback, type FeedbackKind } from './feedback';
 import { boosterBlock, boosterPrice } from '../core/boosters';
-import { calendarSets, quickRentIndex, rentLidIndex, toolSeat, toolsFor, type GoalSeat } from './enamel/rack';
+import { calendarSets, goalSeat, quickRentIndex, rentLidIndex, toolSeat, toolsFor, type GoalSeat } from './enamel/rack';
 import { Lid } from './enamel/ornaments';
 import { emblemAwake } from './enamel/dealEmblem';
 import { EnamelTable } from './enamel/scene';
@@ -33,7 +33,8 @@ import {
   type Casino2DSpriteKey,
 } from '../assets/casino2dAtlas';
 import { CALENDAR_LEVELS } from '../core/data/calendarLevels';
-import { nextChallenge, type Journal } from '../core/journal';
+import type { Cup } from '../platform/cup';
+import { hasCalendarMove } from '../core/hintAndStuck';
 import type { CalendarRun } from '../core/save';
 import type { DrawerTab } from './menu';
 import { drawCelebration, type Celebration } from './celebration';
@@ -54,6 +55,7 @@ import {
 import { G, HAS_DOM, TOUCH_WEB, type SafeArea } from '../platform/index';
 
 export interface ToastBanner {
+  slot?: number;
   urgent?: boolean;
   text: string;
   subText?: string;
@@ -75,6 +77,9 @@ export interface HitRegion2D {
 export type VideoStatus = 'off' | 'ready' | 'playing' | 'cancelled' | 'error';
 
 export interface Render2DState {
+  greeting?: import('../core/opinion').Greeting;
+  canVote?: boolean;
+  vote?: import('../core/opinion').Vote;
   energy?: number;
   offer?: import('../core/playOffer').PlayOffer;
   effects?: boolean;
@@ -90,10 +95,7 @@ export interface Render2DState {
   calendarPage: number;
   completedCalendars: Set<number>;
   pausedDays: ReadonlyMap<number, CalendarRun>;
-  journal: Journal;
-  journalPage: number;
-  journalReceipt: string;
-  day: number;
+  cup?: Cup;
   dayResult: string;
   slotOffer?: { index: number; price: number };
   saveNotice: string;
@@ -2064,7 +2066,8 @@ export class TableView {
         this.mergeAnims.some((m) => m.calendar && m.t >= m.startDelay + 0.66) ||
         change ||
         this.unlockAnims.length ||
-        (st.toast && (st.toast.alpha < 1 || st.toast.age < 0.14));
+        (st.greeting && (st.greeting.age < 0.35 || st.greeting.age > 2.4)) ||
+        (st.toast && (st.toast.slot !== undefined || st.toast.alpha < 1 || st.toast.age < 0.14));
       const running =
         this.goldPop ||
         this.goalPop ||
@@ -2107,10 +2110,7 @@ export class TableView {
         st.drawerOpen,
         st.drawerTab,
         st.calendarPage,
-        st.day,
-        st.journalPage,
-        st.journal.claimed,
-        st.journalReceipt,
+        st.cup?.revision, st.cup?.round, st.cup?.used, st.cup?.choice,
         st.saveNotice,
         star,
         st.star?.starUid,
@@ -2126,6 +2126,7 @@ export class TableView {
         s.mixedDeals,
         rentSec,
         st.purchase,
+        st.greeting?.title, st.vote, st.canVote,
         st.toast?.text,
         st.toast?.subText,
         st.activeHint?.kind,
@@ -2185,6 +2186,8 @@ export class TableView {
         st.snap.mode === GameMode.CalendarSingle &&
         st.snap.calendarStatus === 'won';
       this.table.sparks.mesh.renderOrder = won ? 2 : -1;
+      if (st.showTitle && !st.drawerOpen && !this.drawerBlend && !display?.reduced)
+        this.enamel.cupOrbit(this.table.sparks, L, st.clock);
       if (won) {
         const t = this.modalBlend;
         const sc = Math.min(1, (L.H - 60) / 268) * (0.84 + 0.16 * easeOutBack(t, 1.65));
@@ -2298,7 +2301,7 @@ export class TableView {
       if (star && st.star && refresh) {
         paintStarCoach(ctx, L as EnamelLayout, st.snap, st.star, st.starTime ?? 0, FONT,
           this.table ? undefined : i => this.getCoinPos(i, st.snap.slots[i].coins.length - 1));
-      } else if (!entering && !st.celebration && !this.pendingFinale && !this.guideBlocked && this.drawerBlend < 0.05)
+      } else if (!entering && !st.greeting && !st.celebration && !this.pendingFinale && !this.guideBlocked && this.drawerBlend < 0.05)
         this.drawGuide(st, refresh);
       if (this.table && this.goldFrom && this.goldFrom.t >= 0) {
         const f = this.goldFrom,
@@ -2321,6 +2324,31 @@ export class TableView {
 
     // 8. Drawer Modal (smooth spring scale+fade!) & Toast Banner
     if (refresh) {
+      if (st.greeting && !this.modalBlend && !st.purchase) {
+        const { age, title, tip } = st.greeting;
+        const a = Math.min(1, age / 0.26);
+        const out = Math.max(0, Math.min(1, (age - 2.4) / 0.25));
+        const w = Math.min(L.W - 30, 358);
+        const h = Math.min(76, L.H * 0.135);
+        // An entry-only banner sits above the playable stacks and yields on touch.
+        const y = L.trayY + Math.min(L.trayH / 7, h * 0.63) - 14 * ((1 - a) ** 3 + out * out);
+        ctx.save();
+        ctx.globalAlpha *= Math.min(1, a * 1.8) * (1 - out);
+        ctx.translate(L.W / 2, y);
+        const z = 0.94 + 0.06 * easeOutBack(a, 1.3);
+        ctx.scale(z, z);
+        this.enamel.key(-w / 2, -h / 2, w, h, 18, true);
+        for (const side of [-1, 1]) this.enamel.sparkle(side * (w / 2 - 22), -h * 0.17, 7);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '900 ' + Math.min(22, h * 0.31) + 'px ' + FONT;
+        ctx.fillStyle = '#ffe282';
+        ctx.fillText(title, 0, -h * 0.16, w - 66);
+        ctx.font = '700 ' + Math.min(15, h * 0.22) + 'px ' + FONT;
+        ctx.fillStyle = '#fff7de';
+        ctx.fillText(tip, 0, h * 0.2, w - 25);
+        ctx.restore();
+      }
       if (st.purchase) this.enamel.confirm(L, st);
       if (this.drawerBlend > 0.01) {
         this.enamel.drawer(L, st, this.drawerBlend, st.drawerOpen ? st.drawerTab : this.lastDrawerTab);
@@ -2331,7 +2359,7 @@ export class TableView {
         (st.toast.urgent || (!st.showTitle && !st.drawerOpen && this.modalBlend === 0)) &&
         st.toast.alpha > 0.01
       ) {
-        this.drawToast(st.toast);
+        this.drawToast(st.toast, st);
       }
     }
     if (refresh && st.celebration) {
@@ -3538,7 +3566,7 @@ export class TableView {
 
     // === Scheme-C Symmetrical Centered Header Group with Dual Horizontal 9-Slice Adaptation ===
     // Anchored harmoniously right above the 3×5 tray (ZERO desert gap above tray, ZERO crowding against top bar!)
-    const levelTxt = isCal ? `日历#${snap.calendarIndex}` : `第${snap.playerLevel}关`;
+    const levelTxt = isCal ? `赛题#${snap.calendarIndex}` : `第${snap.playerLevel}关`;
     const cx = L.W * 0.5;
     const ribH = 40;
     const plaqueH = 30;
@@ -3686,6 +3714,10 @@ export class TableView {
     const { snap } = st;
     const isCal = snap.mode === GameMode.CalendarSingle;
 
+    if (isCal && st.cup) {
+      this.enamel.cupDock(L, st, interactive);
+      return;
+    }
     if (isCal) {
       const bw = Math.min(138, (L.W - 88) * 0.48);
       const bh = 38;
@@ -3698,7 +3730,7 @@ export class TableView {
         if (interactive) this.addHit('booster', lx, by, bw * 2 + 14, bh, BoosterType.None);
       } else if (this.table) {
         this.enamel.choice(lx, by, bw, bh, '返回首页', false);
-        this.enamel.choice(rx, by, bw, bh, `日历  ${snap.calendarIndex}/${CALENDAR_LEVELS.length}`, true);
+        this.enamel.choice(rx, by, bw, bh, `赛题  ${snap.calendarIndex}/${CALENDAR_LEVELS.length}`, true);
         if (interactive) {
           this.addHit('switch_main', lx, by, bw, bh);
           this.addHit('open_drawer_cal', rx, by, bw, bh);
@@ -3716,7 +3748,7 @@ export class TableView {
         ctx.font = `900 13px ${FONT}`;
         drawOutlinedText(
           ctx,
-          `日历 (${snap.calendarIndex}/${CALENDAR_LEVELS.length})`,
+          `赛题 (${snap.calendarIndex}/${CALENDAR_LEVELS.length})`,
           rx + bw * 0.5,
           by + bh * 0.5 + 0.5,
           '#ffffff',
@@ -3848,7 +3880,7 @@ export class TableView {
     c.lineWidth = 3;
     c.lineJoin = 'round';
     c.strokeStyle = '#133a31';
-    c.strokeText('拖到一起', cx, y);
+    c.shadowColor = '#093b31'; c.shadowBlur = 3;
     c.fillStyle = '#fff3c8';
     c.fillText('拖到一起', cx, y);
     for (const side of [-1, 1]) this.enamel.sparkle(cx + side * size * 2.58, y - 1, size * 0.32);
@@ -3915,8 +3947,9 @@ export class TableView {
     const cal = s.mode === GameMode.CalendarSingle;
     const won = cal && s.calendarStatus === 'won';
     const time = s.calendarStatus === 'lost_time';
-    const next = nextChallenge(s.calendarIndex, st.completedCalendars);
-    const exhausted = cal && !won && s.calendarRevived;
+    const cup = cal ? st.cup : undefined;
+    const next = cup && cup.round < 10;
+    const exhausted = cal && !won && (cup ? cup.used : s.calendarRevived);
     const cfg = GAME_CONFIG.singleLevel;
     const stock = s.boosterCounts[BoosterType.RentSlot];
     const price = boosterPrice(BoosterType.RentSlot);
@@ -3935,14 +3968,15 @@ export class TableView {
     c.save();
     c.fillStyle = 'rgba(4,24,28,' + 0.64 * blend + ')';
     c.fillRect(0, 0, L.W, L.H);
-    const scale = Math.min(1, (L.H - 60) / h) * (0.84 + 0.16 * easeOutBack(blend, 1.65));
+    const voting = !cal && st.canVote;
+    const scale = Math.min(1, Math.max(0.25, (L.H - (voting ? 142 : 60)) / h)) * (0.84 + 0.16 * easeOutBack(blend, 1.65));
     c.globalAlpha = blend;
     c.translate(mx, my);
     c.scale(scale, scale);
     c.translate(-mx, -my);
     cabinet(c, mx - w * 0.5, top, w, h, false);
     const banner = Math.min(w - 36, 222);
-    crest(c, mx, top + 11, banner, 46);
+    crest(c, mx, top + 3, banner, 46);
     if (won) {
       for (const side of [-1, 1]) {
         this.enamel.sparkle(mx + side * 76, top + 56, 6);
@@ -3951,14 +3985,13 @@ export class TableView {
     }
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    giltText(c, cal ? '日历挑战  ·  ' + s.calendarIndex : '第 ' + s.playerLevel + ' 关',
-      mx, top + 10, 18, FONT, banner * 0.69);
+    giltText(c, cal ? cup ? '锦标赛  ' + cup.round + '/10' : '赛题试玩' : '第 ' + s.playerLevel + ' 关',
+      mx, top + 3, 19, FONT, banner * 0.69);
     c.fillStyle = INK_DARK;
     c.font = '900 26px ' + FONT;
-    c.fillText(won ? next ? '全部收齐' : '日历全通关' : !cal ? '暂时无路可走' : time ? '时间到' : '步数用完了', mx, top + 59, inner);
+    c.fillText(won ? next || !cup ? '一盘全收，漂亮！' : '十关全胜，太强了！' : !cal ? '差一点就拿下了！' : time ? '时间到' : s.movesLeft ? '这盘没有空位了' : '步数用完了', mx, top + 59, inner);
     c.font = '700 14px ' + FONT;
     c.fillStyle = '#80512a';
-    const count = st.completedCalendars.size;
     c.fillText(
       won
         ? st.dayResult
@@ -3968,7 +4001,7 @@ export class TableView {
             : '保留当前盘面，借用一个空槽 ' + duration + ' 秒'
         : !cal
           ? '从本关最近的检查点重新开始'
-          : exhausted ? '本局已续关一次，可以重试' : '本局可续关一次，不计入个人纪录',
+          : cup ? cup.error || (exhausted ? '今日挑战结束，成绩已保留' : !hasCalendarMove(s.slots) ? '没有可走的步了，看广告可重开本关' : '看广告可重开本关或续命，二选一') : '试玩模式不计入排名',
       mx,
       top + 92,
       inner,
@@ -3976,21 +4009,48 @@ export class TableView {
     if (!won) {
       c.font = '900 12px ' + FONT;
       c.fillStyle = '#176449';
-      c.fillText('重试或续关消耗 1 点体力 · 剩余 ' + (st.energy ?? 3), mx, top + 110, inner);
+      c.fillText(cup ? '已闯过 ' + (cup.round - 1) + ' 关，继续加油！' :
+        st.energy === undefined || cal ? '找准顺序，下次更稳！' : '重试或续关消耗 1 点体力 · 剩余 ' + st.energy, mx, top + 112, inner);
     }
-    if (won) c.fillText('日历进度   ' + count + ' / ' + CALENDAR_LEVELS.length, mx, top + 116, inner);
-    const primary = won
-      ? next ? '挑战日历 ' + next : '回到日历'
-      : exhausted ? '重试'
-      : !cal
-        ? '从检查点重试'
-        : time
-          ? '再加 ' + cfg.additionalTime + ' 秒'
-          : '再加 ' + cfg.additionalMovesCount + ' 步';
+    if (won) c.fillText(cup ? cup.error || (cup.data?.me && cup.data.me.cleared >= cup.round
+      ? '当前第 ' + cup.data.me.rank + ' 名  ·  已过 ' + cup.round + ' 关' : '正在核对成绩…') : '试玩完成', mx, top + 116, inner);
+    const primary = won ? next ? '继续第 ' + (cup!.round + 1) + ' 关' : '查看排行榜'
+      : !cal ? '从检查点重试' : time ? '再加 ' + cfg.additionalTime + ' 秒' : '再加 ' + cfg.additionalMovesCount + ' 步';
     const button = (label: string, id: string, x: number, y: number, bw: number, bh: number, accent = false) => {
       this.enamel.choice(x, y, bw, bh, label, accent);
       if (blend > 0.87) this.addHit(id, mx + (x - mx) * scale, my + (y - my) * scale, bw * scale, bh * scale);
     };
+    if (voting) {
+      const y = top + h + 16;
+      const bw = Math.floor((w - 126) / 2);
+      this.enamel.key(mx - w / 2, y, w, 48, 14, true);
+      c.font = '700 14px ' + FONT;
+      c.fillStyle = '#fff1cb';
+      c.fillText(st.vote ? '谢谢评价！' : '这关感觉如何？', mx - w / 2 + 57, y + 24, 101);
+      for (const [i, value] of (['easy','hard'] as const).entries()) {
+        const x = mx + w / 2 - 8 - bw - (1 - i) * (bw + 5);
+        this.enamel.choice(x, y + 5, bw, 36, i ? '很难' : '简单', st.vote === value);
+        if (blend > 0.87) this.addHit('rate_' + value, mx + (x - mx) * scale, my + (y - my) * scale, bw * scale, 46 * scale);
+      }
+    }
+    if (cup) {
+      const half = (inner - 10) * 0.5;
+      const failed = !won && !exhausted;
+      const stuck = failed && !hasCalendarMove(s.slots);
+      const action = cup.busy ? '正在同步…' : won ? primary : exhausted ? '查看排行榜' :
+        stuck ? '看广告重开本关' : '看广告续命  +5 步';
+      button(action, won && next ? 'cal_next' : !failed ? 'cup_board' :
+        stuck ? 'cup_restart' : 'cup_revive', left, top + h - 143, inner, 50, true);
+      const restart = failed && !stuck;
+      if (next && won || failed) {
+        button(restart ? '广告重开' : '排行榜', restart ? 'cup_restart' : 'cup_board', left, top + h - 76, half, 46);
+        button('返回首页', 'go_lobby', left + half + 10, top + h - 76, half, 46);
+      } else {
+        button('返回首页', 'go_lobby', left, top + h - 76, inner, 46);
+      }
+      c.restore();
+      return;
+    }
     if (rescue) {
       if (tool) button('使用租槽  ·  剩余 ' + stock + ' 次', 'rescue_tool', left, top + 123, inner, 52, true);
       if (video) button(st.videoStatus === 'playing' ? '广告加载中' : '看完广告借槽 ' + duration + ' 秒',
@@ -4002,35 +4062,67 @@ export class TableView {
     }
     if (cal || rescue) {
       const half = (inner - 10) * 0.5;
-      button(exhausted ? '回到日历' : cal ? '重新挑战' : '重试',
+      button(exhausted ? '返回首页' : cal ? '重新挑战' : '重试',
         exhausted ? 'open_drawer_cal' : 'btn_restart', left, top + h - 74, half, 46);
       button('返回首页', 'go_lobby', left + half + 10, top + h - 74, half, 46);
     } else button('返回首页', 'go_lobby', left, top + 194, inner, 46);
     c.restore();
   }
 
-  private drawToast(toast: ToastBanner): void {
+  private drawToast(toast: ToastBanner, st: Render2DState): void {
     const ctx = this.ctx;
     const L = this.layout;
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, toast.alpha));
-    const tw = Math.min(L.W - 48, 286);
-    const th = toast.subText ? 54 : 38;
+    const anchor = toast.slot === undefined ? null : L.slotRects[toast.slot];
+    if (anchor && this.table) {
+      // One brief glint at the move, with no persistent cover over the coins.
+      const t = Math.min(1, toast.age / 0.95);
+      const size = Math.min(20, L.W * 0.052);
+      ctx.font = '900 ' + size + 'px ' + FONT;
+      const half = Math.min(L.W * 0.215, ctx.measureText(toast.text).width * 0.5) + 13;
+      const x = Math.max(half + 4, Math.min(L.W - half - 4, anchor.x + anchor.w / 2));
+      const y = anchor.y + anchor.h * (0.4 - 0.53 * Math.sqrt(t));
+      ctx.translate(x, y);
+      const pop = 1 - 0.3 * Math.exp(-13 * t) * Math.cos(16 * t);
+      ctx.scale(pop, pop);
+      ctx.shadowColor = '#15352b';
+      ctx.shadowBlur = 4;
+      ctx.shadowOffsetY = 2;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#173f32';
+      ctx.fillText(toast.text, 0, 1.8, half * 2 - 26);
+      ctx.shadowBlur = ctx.shadowOffsetY = 0;
+      ctx.fillStyle = toast.color;
+      ctx.fillText(toast.text, 0, 0, half * 2 - 26);
+      this.enamel.sparkle(half - 6, -5, 5 * Math.sin(Math.PI * t));
+      this.enamel.sparkle(-half + 6, 1, 4 * Math.sin(Math.PI * t));
+      ctx.restore();
+      return;
+    }
+    // On short screens reuse a non-interactive plaque, never the front row
+    // or the deal button. In the cup the progress strip can host any cue.
+    const cup = !!st.cup && st.snap.mode === GameMode.CalendarSingle;
+    const edge = L.trayY + L.trayH;
+    const short = L.dealCy - L.dealH * 0.55 - edge < (toast.subText ? 68 : 52);
+    const compact = !!this.table && (cup || short);
+    const face = compact && !cup ? goalSeat(L, st.snap, null) : null;
+    const tw = compact ? (cup ? Math.min(375, L.W * 0.88) : L.W * 0.91) : Math.min(L.W - 48, 286);
+    const th = compact ? (cup ? Math.min(54, L.dockY - edge - 4) : Math.max(42, face!.size + 2)) : toast.subText ? 54 : 38;
     const tx = (L.W - tw) * 0.5;
-    const ty = this.table
-      ? (toast.yOff + 10) * -1 +
-        Math.max(this.safe.top, L.topY + (Math.min(L.W * 0.091, (L.trayY - L.topY) * 0.354) - th) * 0.5)
-      : L.trayY + 18 + toast.yOff;
+    const ty = compact ? (cup ? L.dealCy : face!.y) - th * 0.5 :
+      this.table ? edge + 4 - (toast.yOff + 10) : L.trayY + 18 + toast.yOff;
     this.enamel.key(tx, ty, tw, th, 16, true);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = toast.color;
     ctx.font = `900 15px ${FONT}`;
-    ctx.fillText(toast.text, L.W * 0.5, toast.subText ? ty + 19 : ty + th * 0.5 + 0.5, tw - 16);
+    ctx.fillText(toast.text, L.W * 0.5, ty + th * 0.5 + (toast.subText ? -8 : 0.5), tw - 16);
     if (toast.subText) {
       ctx.fillStyle = '#fff3d6';
-      ctx.font = `700 11.5px ${FONT}`;
-      ctx.fillText(toast.subText, L.W * 0.5, ty + 38, tw - 16);
+      ctx.font = `700 13.5px ${FONT}`;
+      ctx.fillText(toast.subText, L.W * 0.5, ty + th * 0.5 + 9, tw - 16);
     }
     ctx.restore();
   }

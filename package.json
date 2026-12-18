@@ -8,6 +8,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:cup": "node --test tools/test-cup.mjs",
     "build": "vite build",
     "build:github": "vite build --mode github-gm",
     "wx": "node tools/build-wx.mjs",

@@ -138,7 +138,7 @@ export function boosterBlock(s: BoosterState, type: BoosterType): string | null 
     case BoosterType.Undo:
       return s.canUndo ? null : '暂无可撤销的操作';
     case BoosterType.RentSlot:
-      if (calendar) return '日历挑战无法租槽';
+      if (calendar) return '锦标赛不能租槽';
       return rentTarget(s.slots) ? null : '没有可租用的槽位';
     case BoosterType.Shuffle:
       return s.slots.some((slot) => {

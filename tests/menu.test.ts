@@ -31,11 +31,7 @@ function targets(tab: DrawerTab, lobby = false, page = 0, blend = 1, open = true
     layout,
     {
       snap: { ...new PocketSortEngine().getSnapshot(), gold },
-      journal: readJournal(undefined, 3, new Set()),
       slotOffer: { index: 6, price: 600 },
-      journalPage: 0,
-      journalReceipt: '',
-      day: 1,
       pausedDays: new Map(),
       saveNotice: '',
       gm,
@@ -152,9 +148,8 @@ describe('Player menu', () => {
     expect(targets('calendar', true, 0, 0.9, false)).toHaveLength(0);
   });
 
-  it('shows the selected puzzle, reward threshold and affordable purchases as separate actions', () => {
-    expect(targets('day', true).find(hit => hit.id === 'enter_day')?.payload).toBe(1);
-    expect(targets('journal', true).find(hit => hit.id === 'collect_stamp')?.payload).toBe(3);
+  it('removes the album and keeps affordable purchases available', () => {
+    expect(targets('settings', true).some(t => t.id === 'open_journal')).toBe(false);
     expect(targets('slot').some(hit => hit.id === 'buy_slot')).toBe(false);
     const paid = targets('slot', false, 0, 1, true, 600);
     expect(paid.find(hit => hit.id === 'buy_slot')?.payload).toBe(6);
@@ -164,11 +159,11 @@ describe('Player menu', () => {
     }
   });
 
-  it('keeps all calendar targets reachable between the capsule and home indicator', () => {
+  it('keeps the competition panel reachable between the capsule and home indicator', () => {
     const first = targets('calendar', true, 0, 0.75);
     const second = targets('calendar', true, 1);
     const days = [...first, ...second].filter((t) => t.id === 'pick_calendar');
-    expect(days.map((t) => t.payload)).toEqual(CALENDAR_LEVELS.map((day) => day.index));
+    expect(days).toHaveLength(0);
     for (const hit of [...first, ...second]) {
       if (hit.w === 320) continue; // outside tap backdrop
       expect(hit.x).toBeGreaterThan(0);

@@ -23,7 +23,9 @@ describe('Lobby case', () => {
         expect(surface(s * 0.98, -HEIGHT / 2, -0.42)).toBe('wood');
         expect(surface(s * 0.3, -HEIGHT / 2 - 0.066, -0.19)).toBe('latch');
         expect(surface(s * (WIDTH / 2 - 0.08), 0)).toBe('wood');
-        expect(surface(s * (WIDTH / 2 + 0.2), 0, -1)).toBe('felt');
+        // On the far side, project the rim down to cloth height before testing outside it.
+        const outside = WIDTH / 2 + (WIDTH / 2 - s * display.camera.position.x) / display.camera.position.z;
+        expect(surface(s * (outside + 0.1), 0, -1)).toBe('felt');
       }
       expect(surface(0, -HEIGHT / 2 - 0.1375, -0.31)).toBe('latch');
       expect(surface(0, -HEIGHT / 2 - 0.0825, -0.31)).toBe('latch');

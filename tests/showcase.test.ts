@@ -162,6 +162,39 @@ describe('Showcase to table', () => {
     }
   });
 
+  it('keeps the exposed coin edges inside the rounded well openings throughout the idle orbit', () => {
+    const { d } = lobby();
+    const rim: Vector3[] = [];
+    const axis = new Vector3(1, 0, 0);
+    for (const side of [-1, 1]) for (let i = 0; i < 64; i++) {
+      const angle = i * Math.PI / 32;
+      rim.push(new Vector3(Math.cos(angle), Math.sin(angle), side * BARREL_HALF_DEPTH)
+        .multiplyScalar(DIAMETER / 2).applyAxisAngle(axis, COIN_TILT));
+    }
+    let clearance = Infinity;
+    for (let frame = 0; frame < 60; frame++) {
+      d.frame(layout);
+      const eye = d.camera.position;
+      // Intersect the ray through each visible edge with the maple surface.
+      // Testing the disc in tray space alone misses parallax across the rails.
+      for (const slot of [0, 4, 10, 14]) for (const j of [0, 9]) {
+        const p = seatPoint(slot, j);
+        for (const edge of rim) {
+          const z = p.z + edge.z;
+          if (z <= 0) continue;
+          const t = eye.z / (eye.z - z);
+          const x = Math.abs(eye.x + (p.x + edge.x - eye.x) * t - slotX(slot));
+          const y = Math.abs(eye.y + (p.y + edge.y - eye.y) * t - slotY(slot));
+          const r = 0.215;
+          const outside = Math.hypot(Math.max(0, x - WELL / 2 + r), Math.max(0, y - LENGTH / 2 + r));
+          clearance = Math.min(clearance, r - outside);
+        }
+      }
+      d.advance(1);
+    }
+    expect(clearance).toBeGreaterThan(0.005);
+  });
+
   it('keeps the HUD off the moving perspective, then brings it in before unlocking input', () => {
     const display = new Showcase();
     display.home();

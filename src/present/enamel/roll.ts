@@ -6,7 +6,8 @@ export type TouchSound = (kind: Exclude<TouchKind, 'drop'>, tone: number, force:
 export const palette = [3, 5, 6, 4, 3, 4, 1, 5, 2, 1, 2, 1, 3, 5, 4];
 export const radius = DIAMETER * 0.5;
 export const ct = Math.cos(COIN_TILT), st = Math.sin(COIN_TILT);
-const lip = radius * (ct + st * (BARREL_HALF_DEPTH + 0.02)) + 0.02;
+// Leave the rounded front stop clear even when the lead disc is pulled all the way out.
+const lip = radius * (ct + st * (BARREL_HALF_DEPTH + 0.02)) + 0.12;
 const gravity = 84, friction = 19.5;
 const rise = seatZ(-1) - seatZ(0);
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));

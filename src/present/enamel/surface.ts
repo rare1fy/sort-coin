@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { Lid, Inlay } from './ornaments';
 import { Finish } from './model';
-import { HEIGHT, LENGTH, DEPTH, WELL } from './layout';
+import { HEIGHT, LENGTH, DEPTH, WELL, frontContact, grooveStep, lastGroove, liningLength } from './layout';
 
 // A repeatable fine-grain noise field shared by the maple, felt and metal.
 // Mipmaps filter the fine texture on small screens.
@@ -296,7 +296,7 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
       } else if(kind<2.5) {
         // Suede lining with ten softly sculpted crescent rests.
         float y=(uv.y+.5)*1.96;
-        float s=(y-.09-.78*uv.x*uv.x)/.197;
+        float s=(uv.y*${liningLength}-(${frontContact})-.58*uv.x*uv.x)/${grooveStep};
         float rib=fract(s);
         float depth=box(vec2(uv.x,uv.y*1.96),vec2(.50,.98),.214);
         float ao=smoothstep(.0,.234,-depth);
@@ -305,6 +305,7 @@ export function material(grain: T.Texture, label: T.Texture, shade: T.Texture) {
         lit+=.26*band(rib-.71,.10)-.19*band(rib-.91,.09);
         lit+=.04*sin(s*3.14)+.31*fleck+.14*nap-.16*uv.x;
         lit*=.27+.73*ao;
+        lit*=smoothstep(-1.65,-.1,s)*(1.-smoothstep(${lastGroove.toFixed(1)},${lastGroove + 1.5},s));
         lit*=.37+.63*smoothstep(.01,.45,1.95-y);
         col=vec3(.006,.028,.034)+vec3(.053,.278,.247)*lit;
         if(shutter.w>0.) {

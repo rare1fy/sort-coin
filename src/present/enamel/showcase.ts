@@ -116,9 +116,9 @@ export class Showcase {
     // through the first part of Start, then settle on the exact game lens.
     const idle = this.idleTick / idleHz;
     const arc = Math.sin(t * Math.PI);
-    const yaw = (-0.246 + 0.041 * Math.sin(idle * 0.34)) * s + 0.046 * arc;
-    const pitch = PITCH + (0.267 + 0.024 * Math.sin(idle * 0.26)) * s + 0.075 * arc;
-    const radius = DISTANCE - s * (2.1 + 0.24 * Math.sin(idle * 0.21)) + 0.54 * arc;
+    const yaw = (-0.15 + 0.024 * Math.sin(idle * 0.34)) * s + 0.046 * arc;
+    const pitch = PITCH + (0.155 + 0.018 * Math.sin(idle * 0.26)) * s + 0.075 * arc;
+    const radius = DISTANCE + s * (1.5 + 0.2 * Math.sin(idle * 0.21)) + 0.54 * arc;
     c.rotation.set(pitch, 0, yaw, 'ZXY');
     c.position.set(0, 0, radius).applyQuaternion(c.quaternion);
     c.updateMatrixWorld();

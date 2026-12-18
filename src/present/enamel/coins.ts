@@ -45,6 +45,14 @@ export function giltText(
   ctx.lineJoin = 'round';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  // Leave Chinese counters open at phone sizes. The raised die is useful
+  // on numeral-only coin faces where strokes have room to breathe.
+  if (/[^0-9]/.test(txt)) {
+    ctx.fillStyle = '#fff6d9';
+    ctx.fillText(txt, x, y, maxWidth);
+    ctx.restore();
+    return;
+  }
   // A narrow gold bevel and a deep offset shadow keep the embossed edge
   // readable when the face is foreshortened.
   ctx.lineWidth = height * 0.042;
@@ -118,14 +126,16 @@ attribute vec4 stamp;
 attribute vec4 normalFinish;
 varying vec3 p,n,paint,eye;
 varying vec4 mark;
-varying float metal;
+varying float metal, below;
 void main(){
   p=position;
   n=normalMatrix*mat3(instanceMatrix)*normalFinish.xyz;
   paint=instanceColor;
   mark=stamp;
   metal=normalFinish.w;
-  vec4 mv=modelViewMatrix*instanceMatrix*vec4(position,1.);
+  vec4 board=instanceMatrix*vec4(position,1.);
+  below=-board.z;
+  vec4 mv=modelViewMatrix*board;
   eye=-mv.xyz;
   gl_Position=projectionMatrix*mv;
   clipPos=gl_Position.xyw;
@@ -136,7 +146,7 @@ uniform sampler2D digits;
 ${windowLight}
 varying vec3 p,n,paint,eye;
 varying vec4 mark;
-varying float metal;
+varying float metal, below;
 // Integrate sub-pixel stripes over the fragment footprint. Geometry MSAA
 // alone does not sample a procedurally shaded bevel more than once.
 float footprint(float x){
@@ -231,6 +241,9 @@ void main(){
     float gloss=1.-smoothstep(.035,.29,abs(rake));
     c+=vec3(.11,.105,.075)*mark.w+vec3(.34,.31,.21)*gloss*min(1.,mark.w*8.)*(.3+.7*mark.y);
   }
+  // The maple lip shades the submerged rim. Use tray-space depth so
+  // the occlusion follows a moving coin and clears on lift.
+  c*=1.-.4*smoothstep(.12,.44,below)*smoothstep(.52,.92,r);
   gl_FragColor=vec4(c,1.);
 }`;
 

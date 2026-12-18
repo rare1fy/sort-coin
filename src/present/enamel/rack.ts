@@ -45,6 +45,17 @@ export function toolSeat(L: LayoutMetrics, index: number, lift: number, press: n
   return { x, y, s, hit: { x: x - w / 2, y: L.dockY - rise, w, h: s + rise + 3 } };
 }
 
+// The whole brass key, including its orbit, stays above the phone's safe edge.
+export function cupSeat(L: LayoutMetrics, debug: boolean) {
+  const h = Math.min(56, L.dockCardSize * 0.86);
+  const w = Math.min(L.W * (debug ? 0.53 : 0.77), h * (debug ? 4.25 : 5.65));
+  const other = debug ? Math.min(L.W * 0.33, h * 2.8) : 0;
+  return {
+    x: (L.W - w - (debug ? other + 14 : 0)) / 2, y: L.dockY + (L.dockCardSize - h) / 2,
+    w, h, other,
+  };
+}
+
 export type Goal = { coinTier: number; remaining: number };
 export type Dial = 'time' | 'moves' | 'coins' | 'empty';
 
@@ -62,6 +73,7 @@ export function goalSeat(
   L: LayoutMetrics,
   snap: Pick<EngineSnapshot, 'mode' | 'calendarFailType' | 'goals'>,
   override: Goal[] | null,
+  cup = false,
 ) {
   const after = L.topY + Math.min(L.W * 0.091, (L.trayY - L.topY) * 0.354);
   const y = (after + L.trayY) / 2;
@@ -91,6 +103,6 @@ export function goalSeat(
       textX: checkpoint ? -0.19 : center + 0.443,
     };
   });
-  return { dial, width, size, y, items, step, checkpoint };
+  return { dial, width, size, y, items, step, checkpoint, cup };
 }
 export type GoalSeat = ReturnType<typeof goalSeat>;

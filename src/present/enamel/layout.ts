@@ -116,18 +116,19 @@ export function layoutFor(W: number, H: number, safe: SafeArea): EnamelLayout {
   };
 }
 
-// All angles and lengths below are in board space. The near end of each
-// rail rises slightly so the faces remain visible from the player's side.
-export const COIN_TILT = 0.99;
+// Lower both ends of the insert. The lead disc in a full roll sits almost
+// flush with the maple, including at the most oblique point of the orbit.
+// Keep enough pitch along the normal for two raised rims to clear.
+export const COIN_TILT = 1.12;
 export const BARREL_HALF_DEPTH = 0.149;
-export const DIAMETER = 0.866;
-const back = 0.603,
-  front = -0.722;
-const low = -0.136,
-  high = 0.284;
+export const DIAMETER = 0.848;
+const back = 0.663,
+  front = -0.657;
+const low = -0.235,
+  high = 0.028;
 const slope = (high - low) / (back - front);
-const grooves = COINS_PER_SLOT_CAPACITY - 1;
-export const grooveStep = (back - front) / grooves;
+export const lastGroove = COINS_PER_SLOT_CAPACITY - 1;
+export const grooveStep = (back - front) / lastGroove;
 export const seatZ = (along: number) => low + slope * (back - along);
 
 // The turned cross-section is shared by mesh generation, layout and hit testing.
@@ -156,6 +157,10 @@ const clearance =
     ),
   );
 export const liningZ = (along: number) => seatZ(along) - clearance;
+// The lowest point of the reeded barrel is forward of the disc centre.
+// Start each suede recess at that contact, with the same pitch as the roll.
+export const frontContact = front - 0.5 * DIAMETER * (ct - BARREL_HALF_DEPTH * st);
+export const liningLength = LENGTH + 0.002;
 
 export type Point3 = { x: number; y: number; z: number };
 

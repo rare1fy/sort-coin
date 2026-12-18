@@ -9,6 +9,8 @@ export interface Celebration {
   level: number;
   nextLevel: number;
   rewardGold: number;
+  vote?: 'easy' | 'hard';
+  hideVote?: boolean;
   board?: number;
   goal?: { coinTier: number; remaining: number };
 }
@@ -152,7 +154,7 @@ function medal(c: Ctx, t: number, level: number, font: string) {
   face.addColorStop(1, '#04443a');
   disc(c, 0, 0, 68, face);
   c.save();
-  c.translate(0, -17);
+  c.translate(0, -23);
   const grow = 0.51 + 0.43 * spring((t - 0.07) / 0.34);
   c.scale(grow, grow);
   c.beginPath();
@@ -176,7 +178,7 @@ function medal(c: Ctx, t: number, level: number, font: string) {
     c.fill();
   }
   c.restore();
-  giltText(c, valid(level) ? '第 ' + level + ' 关' : '目标达成', 0, 32, 23, font, 98);
+  giltText(c, valid(level) ? '第 ' + level + ' 关' : '目标达成', 0, 26, 23, font, 98);
   // One shaped reflection follows the diagonal of the enamel face after impact.
   if (t > 0.44 && t < 1.05) {
     c.save();
@@ -217,6 +219,61 @@ function token(c: Ctx, x: number, y: number, radius: number, font: string, tier?
   c.restore();
 }
 
+const voteKeys = [
+  { x: 15, value: 'easy', text: '简单' },
+  { x: 83, value: 'hard', text: '很难' },
+] as const;
+const voteWidth = 60, voteHeight = 38, voteRoom = 54;
+const voteY = (s: Celebration) => 109 + (valid(s.board) ? 27 : 0);
+
+// Touch coordinates and ink follow the same transforms, including entry,
+// compact landscape, a board unlock and the optional feedback row.
+function frame(width: number, height: number, s: Celebration) {
+  const wide = width > height * 1.27 && height < 520;
+  const room = s.hideVote ? 0 : voteRoom;
+  const scale = Math.min(1.25, width / (wide ? 602 : 351), height / (wide ? 309 : 462 + room));
+  const exit = clamp((s.age - CELEBRATION_SECONDS + CELEBRATION_EXIT) / CELEBRATION_EXIT);
+  const k = scale * (1 - 0.12 * exit * exit);
+  const cy = height / 2 - scale * (15 * exit + (wide ? 0 : room * 0.5));
+  const lift = (1 - ease((s.age - 0.12) / 0.31)) * 18;
+  const prizeY = (wide ? -30 - room * 0.5 - (valid(s.board) ? 13.5 : 0) : 37) - lift;
+  return { wide, exit, k, cy, prizeX: wide ? 144 : 0, prizeY };
+}
+
+export function celebrationVoteAt(
+  x: number, y: number, width: number, height: number, s: Celebration,
+): Celebration['vote'] {
+  if (s.hideVote || !(s.age > 0.24 && s.age < CELEBRATION_SECONDS - CELEBRATION_EXIT && width > 0 && height > 0)) return;
+  const { k, cy, prizeX, prizeY } = frame(width, height, s);
+  const localX = (x - width / 2) / k - prizeX;
+  const localY = (y - cy) / k - prizeY;
+  if (Math.abs(localY - voteY(s)) > voteHeight / 2 + 4) return;
+  return voteKeys.find(key => Math.abs(localX - key.x) <= voteWidth / 2)?.value;
+}
+
+function voteRow(c: Ctx, s: Celebration, font: string) {
+  const y = voteY(s);
+  c.font = '700 15px ' + font;
+  c.fillStyle = '#ffedbc';
+  c.fillText('这关感觉如何？', -66, y, 96);
+  for (const key of voteKeys) {
+    const selected = s.vote === key.value;
+    button(c, key.x - voteWidth / 2, y - voteHeight / 2, voteWidth, voteHeight, selected ? 'red' : 'jade');
+    c.font = '700 16px ' + font;
+    c.fillStyle = '#fff9e2';
+    c.fillText(key.text, key.x + (selected ? 6 : 0), y, 34);
+    if (selected) {
+      c.beginPath();
+      c.moveTo(key.x - 22, y);
+      c.lineTo(key.x - 19, y + 3);
+      c.lineTo(key.x - 13, y - 4);
+      c.lineWidth = 2.7;
+      c.strokeStyle = '#ffea82';
+      c.stroke();
+    }
+  }
+}
+
 function prize(c: Ctx, s: Celebration, font: string, wide: boolean) {
   const t = s.age;
   const board = valid(s.board), bonus = valid(s.rewardGold);
@@ -229,8 +286,8 @@ function prize(c: Ctx, s: Celebration, font: string, wide: boolean) {
   };
   c.save();
   c.globalAlpha *= ease((t - 0.12) / 0.19);
-  c.translate(0, (1 - ease((t - 0.12) / 0.31)) * -18 - (wide ? h * 0.5 : 0));
-  cabinet(c, -132, -60, 264, 162 + h, true);
+  const room = s.hideVote ? 0 : voteRoom;
+  cabinet(c, -132, -60, 264, 162 + h + room, true);
   if (wide && bonus) line('过关奖励', 0, -31, 17, 150);
   if (bonus) {
     const k = spring((t - 0.2) / 0.3);
@@ -250,7 +307,8 @@ function prize(c: Ctx, s: Celebration, font: string, wide: boolean) {
     token(c, 26, 64 + h, 17, font, s.goal.coinTier);
     line('×' + s.goal.remaining, 74, 64 + h, 22, 54);
   } else line('进入' + next, 0, 64 + h, 20, 194);
-  c.translate(0, 114 + h);
+  if (!s.hideVote) voteRow(c, s, font);
+  c.translate(0, 114 + h + room);
   button(c, -88, -23, 176, 46, 'ivory');
   c.font = '900 19px ' + font;
   c.fillStyle = '#124d40';
@@ -272,15 +330,12 @@ function prize(c: Ctx, s: Celebration, font: string, wide: boolean) {
 export function drawCelebration(c: Ctx, width: number, height: number, font: string, s: Celebration) {
   const t = s.age;
   if (!(t > 0 && t < CELEBRATION_SECONDS && width > 0 && height > 0)) return;
-  const wide = width > height * 1.27 && height < 520;
-  const scale = Math.min(1.25, width / (wide ? 602 : 351), height / (wide ? 309 : 462));
-  const exit = clamp((t - CELEBRATION_SECONDS + CELEBRATION_EXIT) / CELEBRATION_EXIT);
-  const k = scale * (1 - 0.12 * exit * exit);
+  const { wide, exit, k, cy, prizeX, prizeY } = frame(width, height, s);
   c.save();
   c.globalAlpha *= ease(t / 0.15) * (1 - exit * exit);
   c.fillStyle = '#011815b8';
   c.fillRect(0, 0, width, height);
-  c.translate(width / 2, height / 2 - 15 * scale * exit);
+  c.translate(width / 2, cy);
   c.scale(k, k);
   c.lineJoin = c.lineCap = 'round';
   c.textAlign = 'center';
@@ -291,7 +346,7 @@ export function drawCelebration(c: Ctx, width: number, height: number, font: str
   burst(c, t);
   c.restore();
   c.save();
-  c.translate(wide ? 144 : 0, wide ? -30 : 37);
+  c.translate(prizeX, prizeY);
   prize(c, s, font, wide);
   c.restore();
   const pop = spring(t / 0.38);
@@ -302,11 +357,12 @@ export function drawCelebration(c: Ctx, width: number, height: number, font: str
   c.scale(grow, grow);
   medal(c, t, s.level, font);
   c.restore();
-  c.translate(0, 90);
+  c.translate(0, 83);
   const spread = spring((t - 0.08) / 0.32);
   c.globalAlpha *= ease((t - 0.08) / 0.14);
   c.scale((wide ? 0.86 : 1) * (0.39 + spread * 0.61), 0.65 + spread * 0.35);
   crest(c, 0, 0, 312, 84);
-  giltText(c, '过关啦！', 7, -5, 39, font, 213);
+  const cheers = ['漂亮过关！', '过关啦！', '手法真稳！', '完美解围！', '闯关高手！'];
+  giltText(c, cheers[Math.max(0, s.level || 0) % cheers.length], 0, -4, 36, font, 218);
   c.restore();
 }

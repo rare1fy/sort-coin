@@ -4,6 +4,7 @@ import {
   BARREL_HALF_DEPTH,
   COIN_TILT,
   COIN_PROFILE,
+  DEPTH,
   DIAMETER,
   LENGTH,
   WELL,
@@ -17,6 +18,9 @@ import {
   slotAt,
   hitsCoin,
   slotY,
+  frontContact,
+  grooveStep,
+  liningLength,
   liningZ,
 } from '../src/present/enamel/layout';
 import { COINS_PER_SLOT_CAPACITY } from '../src/core/types';
@@ -80,6 +84,7 @@ describe('Enamel table projection', () => {
       radius = DIAMETER / 2;
     const width = DIAMETER * Math.max(...COIN_PROFILE.map(([, rise]) => rise + BARREL_HALF_DEPTH));
     expect(DIAMETER).toBeLessThan(WELL);
+    expect(liningZ(liningLength / 2)).toBeGreaterThan(-DEPTH);
     for (let j = 0; j < COINS_PER_SLOT_CAPACITY; j++) {
       const p = seatPoint(7, j),
         along = p.y - slotY(7);
@@ -92,6 +97,9 @@ describe('Enamel table projection', () => {
         gap = Math.min(gap, z - liningZ(y));
       }
       expect(gap).toBeCloseTo(0, 6);
+      const groove = frontContact + (COINS_PER_SLOT_CAPACITY - 1 - j) * grooveStep;
+      expect(groove).toBeCloseTo(along - radius * (c - BARREL_HALF_DEPTH * s), 6);
+      expect(liningZ(groove)).toBeCloseTo(p.z - radius * (s + BARREL_HALF_DEPTH * c), 6);
       if (j) {
         const prev = seatPoint(7, j - 1);
         expect((prev.y - p.y) * s + (p.z - prev.z) * c).toBeGreaterThan(width);

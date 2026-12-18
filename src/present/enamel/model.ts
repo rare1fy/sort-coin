@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { Lid, ornament, timerInsert } from './ornaments';
 import { PANEL_DEPTH, PANEL_END, PANEL_HALF, PIN_Z } from './hinge';
-import { WIDTH, HEIGHT, DEPTH, WELL, LENGTH, liningZ, slotX, slotY } from './layout';
+import { WIDTH, HEIGHT, DEPTH, WELL, LENGTH, liningZ, liningLength, slotX, slotY } from './layout';
 
 export const enum Finish {
   Maple,
@@ -147,7 +147,7 @@ export class Parts {
       // Sweep the floor into the well. Its contact plane is calculated
       // from the same coin profile and rail pitch used for placement.
       const floor = this.positions.length;
-      this.rim(x, y, WELL + 0.002, LENGTH + 0.002, 0.216, [[0, 0, 0]], Finish.Velvet, i);
+      this.rim(x, y, WELL + 0.002, liningLength, 0.216, [[0, 0, 0]], Finish.Velvet, i);
       for (let j = floor; j < this.positions.length; j += 3) {
         this.positions[j + 2] = liningZ(this.positions[j + 1] - y);
       }
